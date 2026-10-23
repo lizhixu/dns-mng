@@ -78,16 +78,16 @@ func (s *DNSService) ListAllDomainsFromCache(ctx context.Context, userID int64) 
 		domains = append(domains, domain)
 	}
 
-		// 补充账户名称
-		for i := range domains {
-			if name, ok := accountMap[domains[i].AccountID]; ok {
-				domains[i].AccountName = name
-			}
+	// 补充账户名称
+	for i := range domains {
+		if name, ok := accountMap[domains[i].AccountID]; ok {
+			domains[i].AccountName = name
 		}
-
-		s.populateNotificationSettings(userID, domains)
-		return domains, nil
 	}
+
+	s.populateNotificationSettings(userID, domains)
+	return domains, nil
+}
 
 // ListAllDomainsFromProvider fetches domains from DNS providers and updates cache
 func (s *DNSService) ListAllDomainsFromProvider(ctx context.Context, userID int64) ([]models.Domain, error) {
@@ -356,17 +356,17 @@ func (s *DNSService) ListDomainsFromCache(ctx context.Context, userID, accountID
 				uses := cache.UsesDNSHEDNS
 				domain.UsesDNSHEDNS = &uses
 			}
-				domains = append(domains, domain)
-			}
+			domains = append(domains, domain)
 		}
-
-		s.populateNotificationSettings(userID, domains)
-		return domains, nil
 	}
 
-	// ListDomainsFromProvider fetches domains from DNS provider and updates cache
-	// Returns domains and a list of domain IDs that exist in cache but not in provider (should be soft deleted)
-	func (s *DNSService) ListDomainsFromProvider(ctx context.Context, userID, accountID int64) ([]models.Domain, []string, error) {
+	s.populateNotificationSettings(userID, domains)
+	return domains, nil
+}
+
+// ListDomainsFromProvider fetches domains from DNS provider and updates cache
+// Returns domains and a list of domain IDs that exist in cache but not in provider (should be soft deleted)
+func (s *DNSService) ListDomainsFromProvider(ctx context.Context, userID, accountID int64) ([]models.Domain, []string, error) {
 	account, err := s.accountService.Get(userID, accountID)
 	if err != nil {
 		return nil, nil, err
@@ -440,79 +440,79 @@ func (s *DNSService) ListDomainsFromCache(ctx context.Context, userID, accountID
 					}
 				}
 				// Always save to cache (UpsertCache preserves existing renewal info when new values are empty)
-					s.domainCacheService.UpsertCache(userID, domains[i].AccountID, domains[i].ID, domains[i].Name, &models.UpdateDomainCacheRequest{
-						RenewalDate: domains[i].RenewalDate,
-						RenewalURL:  domains[i].RenewalURL,
-					})
-				}
+				s.domainCacheService.UpsertCache(userID, domains[i].AccountID, domains[i].ID, domains[i].Name, &models.UpdateDomainCacheRequest{
+					RenewalDate: domains[i].RenewalDate,
+					RenewalURL:  domains[i].RenewalURL,
+				})
 			}
 		}
-
-		s.populateNotificationSettings(userID, domains)
-		return domains, domainsToDelete, nil
 	}
 
-	func (s *DNSService) GetDomain(ctx context.Context, userID, accountID int64, domainID string) (*models.Domain, error) {
-		// 先获取账户判断是否 DNSHE
-		account, err := s.accountService.Get(userID, accountID)
-		if err != nil {
-			return nil, err
-		}
-		isDNSHE := account.ProviderType == "dnshe"
+	s.populateNotificationSettings(userID, domains)
+	return domains, domainsToDelete, nil
+}
 
-		// 优先从缓存读取
-		if s.domainCacheService != nil {
-			cache, err := s.domainCacheService.GetCache(userID, accountID, domainID)
-			if err == nil && cache != nil {
-				domain := &models.Domain{
-					ID:          cache.DomainID,
-					Name:        cache.DomainName,
-					AccountID:   cache.AccountID,
-					RenewalDate: cache.RenewalDate,
-					RenewalURL:  cache.RenewalURL,
-					CacheSynced: true,
-				}
-				if cache.ProviderUpdatedOn != nil {
-					domain.UpdatedOn = cache.ProviderUpdatedOn.Format("2006-01-02T15:04:05Z")
-				}
-				// 补充账户名称
-				domain.AccountName = account.Name
-				if isDNSHE {
-					uses := cache.UsesDNSHEDNS
-					domain.UsesDNSHEDNS = &uses
-				}
-				s.populateSingleDomainNotification(userID, accountID, domain)
-				return domain, nil
+func (s *DNSService) GetDomain(ctx context.Context, userID, accountID int64, domainID string) (*models.Domain, error) {
+	// 先获取账户判断是否 DNSHE
+	account, err := s.accountService.Get(userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	isDNSHE := account.ProviderType == "dnshe"
+
+	// 优先从缓存读取
+	if s.domainCacheService != nil {
+		cache, err := s.domainCacheService.GetCache(userID, accountID, domainID)
+		if err == nil && cache != nil {
+			domain := &models.Domain{
+				ID:          cache.DomainID,
+				Name:        cache.DomainName,
+				AccountID:   cache.AccountID,
+				RenewalDate: cache.RenewalDate,
+				RenewalURL:  cache.RenewalURL,
+				CacheSynced: true,
+			}
+			if cache.ProviderUpdatedOn != nil {
+				domain.UpdatedOn = cache.ProviderUpdatedOn.Format("2006-01-02T15:04:05Z")
+			}
+			// 补充账户名称
+			domain.AccountName = account.Name
+			if isDNSHE {
+				uses := cache.UsesDNSHEDNS
+				domain.UsesDNSHEDNS = &uses
+			}
+			s.populateSingleDomainNotification(userID, accountID, domain)
+			return domain, nil
+		}
+	}
+
+	// 缓存未命中，从供应商获取
+	p, err := provider.Get(account.ProviderType)
+	if err != nil {
+		return nil, err
+	}
+
+	domain, err := p.GetDomain(ctx, account.APIKey, domainID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Merge domain cache data
+	if s.domainCacheService != nil && domain != nil {
+		cache, err := s.domainCacheService.GetCache(userID, accountID, domainID)
+		if err == nil && cache != nil {
+			domain.RenewalDate = cache.RenewalDate
+			domain.RenewalURL = cache.RenewalURL
+			domain.CacheSynced = true
+			if isDNSHE {
+				uses := cache.UsesDNSHEDNS
+				domain.UsesDNSHEDNS = &uses
 			}
 		}
+	}
 
-		// 缓存未命中，从供应商获取
-		p, err := provider.Get(account.ProviderType)
-		if err != nil {
-			return nil, err
-		}
-
-		domain, err := p.GetDomain(ctx, account.APIKey, domainID)
-		if err != nil {
-			return nil, err
-		}
-
-		// Merge domain cache data
-		if s.domainCacheService != nil && domain != nil {
-			cache, err := s.domainCacheService.GetCache(userID, accountID, domainID)
-			if err == nil && cache != nil {
-				domain.RenewalDate = cache.RenewalDate
-				domain.RenewalURL = cache.RenewalURL
-				domain.CacheSynced = true
-				if isDNSHE {
-					uses := cache.UsesDNSHEDNS
-					domain.UsesDNSHEDNS = &uses
-				}
-			}
-		}
-
-		s.populateSingleDomainNotification(userID, accountID, domain)
-		return domain, nil
+	s.populateSingleDomainNotification(userID, accountID, domain)
+	return domain, nil
 }
 
 func (s *DNSService) ListRecords(ctx context.Context, userID, accountID int64, domainID string) ([]models.Record, error) {

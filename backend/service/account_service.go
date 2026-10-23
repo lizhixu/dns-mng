@@ -103,6 +103,13 @@ func (s *AccountService) Delete(userID, accountID int64) error {
 		log.Printf("Warning: failed to delete cf_optimize records for account %d: %v", accountID, err)
 	}
 
+	// Drop per-domain notification settings for this account, otherwise an orphaned
+	// row would re-attach to a same-ID domain and re-enable reminders unexpectedly.
+	_, err = database.DB.Exec("DELETE FROM notification_settings WHERE account_id = ? AND user_id = ?", accountID, userID)
+	if err != nil {
+		log.Printf("Warning: failed to delete notification_settings for account %d: %v", accountID, err)
+	}
+
 	// Then delete the account
 	result, err := database.DB.Exec("DELETE FROM accounts WHERE id = ? AND user_id = ?", accountID, userID)
 	if err != nil {

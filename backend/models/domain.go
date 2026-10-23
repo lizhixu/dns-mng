@@ -46,11 +46,14 @@ type DomainCache struct {
 }
 
 // UpdateDomainCacheRequest is the request body for updating domain cache
+// NotifyDaysBefore and NotifyEnabled are pointers so callers can distinguish
+// "field not provided" (nil) from an explicit value. Automatic refresh paths
+// omit them entirely and must not touch notification_settings.
 type UpdateDomainCacheRequest struct {
 	RenewalDate      string `json:"renewal_date"`
 	RenewalURL       string `json:"renewal_url"`
-	NotifyDaysBefore int    `json:"notify_days_before"`
-	NotifyEnabled    bool   `json:"notify_enabled"`
+	NotifyDaysBefore *int   `json:"notify_days_before"`
+	NotifyEnabled    *bool  `json:"notify_enabled"`
 	UsesDNSHEDNS     *bool  `json:"uses_dnshe_dns,omitempty"`
 }
 

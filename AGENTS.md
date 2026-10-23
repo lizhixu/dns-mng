@@ -197,6 +197,7 @@ Token 管理：
 需求：
 
 - 每个域名可配置提前通知天数和是否启用。
+- 每个域名的通知配置存放在独立表 `notification_settings`（`enabled INTEGER NOT NULL DEFAULT 1`、`days_before INTEGER NOT NULL DEFAULT 30`），与 `domain_cache` 分离；`domain_cache` 不含通知字段。
 - 邮件配置为用户级 SMTP 配置。
 - 定时任务每天 09:00 执行：
   - 域名到期提醒。
@@ -210,6 +211,15 @@ Token 管理：
 - 已软删除的域名。
 - 已过期域名。
 - 当天已经通知过的域名。
+
+通知写入约定（重要，修改前务必确认）：
+
+- `models.UpdateDomainCacheRequest` 的 `NotifyDaysBefore` / `NotifyEnabled` 是指针字段（nil 表示“请求未提供”）。
+- `DomainCacheService.UpsertCache` 仅当请求显式携带 `notify_days_before` 或 `notify_enabled` 时才写 `notification_settings`；两者都为 nil 时是 no-op。
+- 所有自动路径（域名刷新、账号刷新、DNSHE 设置解析归属、DNSHE 一键解析到 Cloudflare）都不携带通知字段，因此不会改动域名已有的通知状态。
+- 历史教训：提交 `38d8a00` 曾把“未提供通知字段”当作“显式关闭通知”，导致每次刷新都把全部域名的 `notification_settings.enabled` 置 0，到期提醒与站内消息全部停发。任何把通知字段改回非指针值类型、或在请求未提供时臆测用户意图的改动都会重现该问题。
+- 删除账号时会同时清除该账号下的 `notification_settings`，避免孤立配置被同 ID 域名复用。
+- 回归测试：`backend/service/notification_settings_test.go` 覆盖「刷新不修改通知状态」「显式开关仍然生效」「刷新不会给新域名自动建通知行」三条路径。
 
 注意：当前 `scheduler_service.go` 实现是计算下一个 09:00 并等待，后端启动不会立即执行定时检查；维护文档时需保持一致。
 - 续费提醒发送后会自动同步写入站内消息中心 (`notification_messages`)，供前端顶部未读小红点及 `/messages` 消息中心查看。

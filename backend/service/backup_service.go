@@ -703,7 +703,7 @@ func (s *BackupService) listCFOptimizeConfigs(userID int64, accountKeyMap map[in
 func (s *BackupService) importNotificationSetting(tx *sql.Tx, userID, accountID int64, dc backupDomainCache, now time.Time, overwrite bool) error {
 	daysBefore := dc.DaysBefore
 	if daysBefore <= 0 {
-		daysBefore = 30
+		daysBefore = DefaultNotifyDaysBefore
 	}
 	enabled := backupBoolToInt(dc.NotifyEnabled)
 	lastNotifiedAt := parseNullableTime(dc.LastNotifiedAt)

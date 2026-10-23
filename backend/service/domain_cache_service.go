@@ -152,20 +152,23 @@ func (s *DomainCacheService) UpsertCache(userID, accountID int64, domainID, doma
 		}
 	}
 
-		// Update notification settings if provided
-		if req.NotifyDaysBefore > 0 {
-			notificationService := NewNotificationService()
-			notificationService.UpsertNotificationSetting(userID, accountID, domainID, &models.UpdateNotificationSettingRequest{
-				DaysBefore: req.NotifyDaysBefore,
-				Enabled:    req.NotifyEnabled,
-			})
-		} else if !req.NotifyEnabled {
-			// Explicitly disable notifications if NotifyDaysBefore is 0
-			_, _ = database.DB.Exec(
-				`UPDATE notification_settings SET enabled = 0, updated_at = ? WHERE user_id = ? AND account_id = ? AND domain_id = ?`,
-				now, userID, accountID, domainID,
-			)
+	// Notification settings are written only when the request explicitly carries
+	// notify_days_before or notify_enabled. Refresh and sync paths omit both, so
+	// they leave notification state untouched.
+	if req.NotifyDaysBefore != nil || req.NotifyEnabled != nil {
+		daysBefore := DefaultNotifyDaysBefore
+		if req.NotifyDaysBefore != nil && *req.NotifyDaysBefore > 0 {
+			daysBefore = *req.NotifyDaysBefore
 		}
+		enabled := req.NotifyEnabled != nil && *req.NotifyEnabled
+		notificationService := NewNotificationService()
+		if _, err := notificationService.UpsertNotificationSetting(userID, accountID, domainID, &models.UpdateNotificationSettingRequest{
+			DaysBefore: daysBefore,
+			Enabled:    enabled,
+		}); err != nil {
+			return nil, err
+		}
+	}
 
 	return s.GetCache(userID, accountID, domainID)
 }

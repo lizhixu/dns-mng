@@ -9,6 +9,10 @@ import (
 
 type NotificationService struct{}
 
+// DefaultNotifyDaysBefore is used when a notification setting is written without
+// a usable days_before value, matching the notification_settings column default.
+const DefaultNotifyDaysBefore = 30
+
 func NewNotificationService() *NotificationService {
 	return &NotificationService{}
 }
