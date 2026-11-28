@@ -38,23 +38,22 @@ func (s *DNSService) ListAllDomainsFromCache(ctx context.Context, userID int64) 
 		return s.ListAllDomainsFromProvider(ctx, userID)
 	}
 
-	// Build a set of DNSHE account IDs to filter out domains that delegate DNS to third parties
+	// Build a set of account IDs for providers whose free subdomains may be
+	// delegated to third-party DNS (DNSHE, IPv64). Domains marked as delegated
+	// are hidden to avoid duplicating the third-party account entry.
 	accounts, _ := s.accountService.List(userID)
 	accountMap := make(map[int64]string)
-	dnsheAccountIDs := make(map[int64]bool)
+	nativeDNSAccountIDs := nativeDNSAccountIDsFrom(accounts)
 	for _, acc := range accounts {
 		accountMap[acc.ID] = acc.Name
-		if acc.ProviderType == "dnshe" {
-			dnsheAccountIDs[acc.ID] = true
-		}
 	}
 
 	// 从缓存构建域名列表
 	domains := make([]models.Domain, 0, len(caches))
 	for _, cache := range caches {
-		// DNSHE 账户下未使用 DNSHE 自身解析的域名不进入「所有域名」
+		// DNSHE / IPv64 账户下未使用自身解析的域名不进入「所有域名」
 		// （解析已托管到第三方平台，可能在其他服务商账户下重复出现）
-		if dnsheAccountIDs[cache.AccountID] && !cache.UsesDNSHEDNS {
+		if nativeDNSAccountIDs[cache.AccountID] && !cache.UsesDNSHEDNS {
 			continue
 		}
 
@@ -70,8 +69,8 @@ func (s *DNSService) ListAllDomainsFromCache(ctx context.Context, userID int64) 
 		if cache.ProviderUpdatedOn != nil {
 			domain.UpdatedOn = cache.ProviderUpdatedOn.Format("2006-01-02T15:04:05Z")
 		}
-		// DNSHE 账户下的域名回填解析归属标记
-		if dnsheAccountIDs[cache.AccountID] {
+		// 回填解析归属标记（字段名沿用 uses_dnshe_dns，语义为「仍使用该供应商自身解析」）
+		if nativeDNSAccountIDs[cache.AccountID] {
 			uses := cache.UsesDNSHEDNS
 			domain.UsesDNSHEDNS = &uses
 		}
@@ -140,13 +139,15 @@ func (s *DNSService) ListAllDomainsFromProvider(ctx context.Context, userID int6
 	if s.domainCacheService != nil {
 		cacheMap, err := s.domainCacheService.BatchGetCacheByUser(userID)
 		if err == nil {
-			// Build a set of DNSHE account IDs for UsesDNSHEDNS backfill
+			// DNSHE-only set: used for cross-account renewal backfill.
 			dnsheAccountIDs := make(map[int64]bool)
 			for _, acc := range accounts {
 				if acc.ProviderType == "dnshe" {
 					dnsheAccountIDs[acc.ID] = true
 				}
 			}
+			// DNSHE + IPv64: used for resolution-ownership backfill/filtering.
+			nativeDNSAccountIDs := nativeDNSAccountIDsFrom(accounts)
 
 			// 跨账户回填（前置）：DNSHE 域名解析至第三方供应商后，第三方账户下的同名域名
 			// 没有过期时间/续费地址。这里先用 DNSHE 缓存中的 renewal_date + renewal_url 回填到内存域名，
@@ -167,8 +168,8 @@ func (s *DNSService) ListAllDomainsFromProvider(ctx context.Context, userID int6
 						allDomains[i].RenewalURL = cache.RenewalURL
 					}
 					allDomains[i].CacheSynced = true
-					// DNSHE 账户下的域名回填解析归属标记
-					if dnsheAccountIDs[allDomains[i].AccountID] {
+					// 回填解析归属标记（DNSHE / IPv64）
+					if nativeDNSAccountIDs[allDomains[i].AccountID] {
 						uses := cache.UsesDNSHEDNS
 						allDomains[i].UsesDNSHEDNS = &uses
 					}
@@ -182,12 +183,12 @@ func (s *DNSService) ListAllDomainsFromProvider(ctx context.Context, userID int6
 		}
 	}
 
-	// 过滤掉 DNSHE 第三方解析的域名（uses_dnshe_dns=false）：这些域名的解析已托管到第三方平台，
-	// 会在第三方账户下重复出现，在「所有域名」列表中展示无意义，统一不展示。
-	dnsheAccountIDs := dnsheAccountIDsFrom(accounts)
+	// 过滤掉 DNSHE / IPv64 第三方解析的域名（uses_dnshe_dns=false）：这些域名的解析已托管到
+	// 第三方平台，会在第三方账户下重复出现，在「所有域名」列表中展示无意义，统一不展示。
+	nativeDNSAccountIDs := nativeDNSAccountIDsFrom(accounts)
 	filtered := make([]models.Domain, 0, len(allDomains))
 	for _, d := range allDomains {
-		if dnsheAccountIDs[d.AccountID] && d.UsesDNSHEDNS != nil && !*d.UsesDNSHEDNS {
+		if nativeDNSAccountIDs[d.AccountID] && d.UsesDNSHEDNS != nil && !*d.UsesDNSHEDNS {
 			continue
 		}
 		filtered = append(filtered, d)
@@ -242,12 +243,18 @@ func cacheKey(accountID int64, domainID string) string {
 	return fmt.Sprintf("%d:%s", accountID, domainID)
 }
 
-// dnsheAccountIDsFrom returns a set of DNSHE account IDs built from the given accounts.
-// Reuses an already-loaded account list to avoid an extra DB query.
-func dnsheAccountIDsFrom(accounts []models.Account) map[int64]bool {
+// providerUsesNativeDNS reports whether domains of a provider may be delegated
+// to a third-party DNS service (free-subdomain providers DNSHE and IPv64).
+func providerUsesNativeDNS(providerType string) bool {
+	return providerType == "dnshe" || providerType == "ipv64"
+}
+
+// nativeDNSAccountIDsFrom returns the IDs of accounts whose domains can be
+// delegated to third-party DNS. Reuses an already-loaded account list.
+func nativeDNSAccountIDsFrom(accounts []models.Account) map[int64]bool {
 	ids := make(map[int64]bool)
 	for _, acc := range accounts {
-		if acc.ProviderType == "dnshe" {
+		if providerUsesNativeDNS(acc.ProviderType) {
 			ids[acc.ID] = true
 		}
 	}
@@ -332,9 +339,9 @@ func (s *DNSService) ListDomainsFromCache(ctx context.Context, userID, accountID
 		return nil, err
 	}
 
-	// Determine if this account is a DNSHE account for UsesDNSHEDNS backfill
+	// Determine whether this account's provider stores a resolution-ownership flag
 	account, accErr := s.accountService.Get(userID, accountID)
-	isDNSHE := accErr == nil && account.ProviderType == "dnshe"
+	hasNativeDNSFlag := accErr == nil && providerUsesNativeDNS(account.ProviderType)
 
 	// 过滤出指定账户的域名
 	domains := make([]models.Domain, 0)
@@ -352,7 +359,7 @@ func (s *DNSService) ListDomainsFromCache(ctx context.Context, userID, accountID
 			if cache.ProviderUpdatedOn != nil {
 				domain.UpdatedOn = cache.ProviderUpdatedOn.Format("2006-01-02T15:04:05Z")
 			}
-			if isDNSHE {
+			if hasNativeDNSFlag {
 				uses := cache.UsesDNSHEDNS
 				domain.UsesDNSHEDNS = &uses
 			}
@@ -412,7 +419,12 @@ func (s *DNSService) ListDomainsFromProvider(ctx context.Context, userID, accoun
 			// 先回填到内存域名，再走下面的合并+写缓存，避免缓存旧值盖住回填值。
 			if account.ProviderType != "dnshe" {
 				if dnsheAccounts, err := s.accountService.List(userID); err == nil {
-					dnsheIDs := dnsheAccountIDsFrom(dnsheAccounts)
+					dnsheIDs := make(map[int64]bool)
+					for _, acc := range dnsheAccounts {
+						if acc.ProviderType == "dnshe" {
+							dnsheIDs[acc.ID] = true
+						}
+					}
 					if len(dnsheIDs) > 0 {
 						dnsheExpiryByName := dnsheExpiryFromCache(cacheMap, dnsheIDs)
 						backfillExpiryFromDNSHE(domains, dnsheIDs, dnsheExpiryByName)
@@ -433,8 +445,8 @@ func (s *DNSService) ListDomainsFromProvider(ctx context.Context, userID, accoun
 						domains[i].RenewalURL = cache.RenewalURL
 					}
 					domains[i].CacheSynced = true
-					// 回填解析归属（DNSHE 账户下域名保留缓存中的 uses_dnshe_dns）
-					if account.ProviderType == "dnshe" {
+					// 回填解析归属（DNSHE / IPv64 账户下域名保留缓存中的标记）
+					if providerUsesNativeDNS(account.ProviderType) {
 						uses := cache.UsesDNSHEDNS
 						domains[i].UsesDNSHEDNS = &uses
 					}
@@ -453,12 +465,12 @@ func (s *DNSService) ListDomainsFromProvider(ctx context.Context, userID, accoun
 }
 
 func (s *DNSService) GetDomain(ctx context.Context, userID, accountID int64, domainID string) (*models.Domain, error) {
-	// 先获取账户判断是否 DNSHE
+	// 先获取账户，判断是否需要解析归属标记（DNSHE / IPv64）
 	account, err := s.accountService.Get(userID, accountID)
 	if err != nil {
 		return nil, err
 	}
-	isDNSHE := account.ProviderType == "dnshe"
+	hasNativeDNSFlag := providerUsesNativeDNS(account.ProviderType)
 
 	// 优先从缓存读取
 	if s.domainCacheService != nil {
@@ -477,7 +489,7 @@ func (s *DNSService) GetDomain(ctx context.Context, userID, accountID int64, dom
 			}
 			// 补充账户名称
 			domain.AccountName = account.Name
-			if isDNSHE {
+			if hasNativeDNSFlag {
 				uses := cache.UsesDNSHEDNS
 				domain.UsesDNSHEDNS = &uses
 			}
@@ -504,7 +516,7 @@ func (s *DNSService) GetDomain(ctx context.Context, userID, accountID int64, dom
 			domain.RenewalDate = cache.RenewalDate
 			domain.RenewalURL = cache.RenewalURL
 			domain.CacheSynced = true
-			if isDNSHE {
+			if hasNativeDNSFlag {
 				uses := cache.UsesDNSHEDNS
 				domain.UsesDNSHEDNS = &uses
 			}

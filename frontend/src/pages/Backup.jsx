@@ -164,6 +164,7 @@ export default function Backup() {
         [t.backup.resultWHOISConfig, importResult.whois_config_imported ? t.common.yes : t.common.no, importResult.whois_config_skipped ? t.common.yes : t.common.no],
         [t.backup.resultDNSHEAutoRenew, importResult.dnshe_auto_renew_imported ? t.common.yes : t.common.no, importResult.dnshe_auto_renew_skipped ? t.common.yes : t.common.no],
         [t.backup.resultCFOptimize, importResult.cf_optimize_imported || 0, importResult.cf_optimize_skipped || 0],
+        [t.backup.resultProviderZones, importResult.provider_zones_imported || 0, importResult.provider_zones_skipped || 0],
     ] : [];
 
     return (

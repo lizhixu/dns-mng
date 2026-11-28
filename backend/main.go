@@ -59,8 +59,10 @@ func main() {
 	ddnsTokenService := service.NewDDNSTokenService()
 	backupService := service.NewBackupService(accountService, domainCacheService, ddnsTokenService, emailService, notificationService)
 	cfOptimizeService := service.NewCFOptimizeService()
-	dnsheService := service.NewDNSHEService(accountService, domainCacheService)
+	providerZoneService := service.NewProviderZoneService()
+	dnsheService := service.NewDNSHEService(accountService, domainCacheService, providerZoneService)
 	dnsheAutoRenewService := service.NewDNSHEAutoRenewService(dnsheService)
+	ipv64Service := service.NewIPv64Service(accountService, domainCacheService, providerZoneService)
 	whoisService := service.NewWHOISService()
 
 	// Start scheduler for domain expiry notifications
@@ -84,6 +86,8 @@ func main() {
 	backupHandler := handler.NewBackupHandler(backupService)
 	cfOptimizeHandler := handler.NewCFOptimizeHandler(cfOptimizeService)
 	dnsheHandler := handler.NewDNSHEHandler(dnsheService, dnsheAutoRenewService, logService, schedulerLogService)
+	ipv64Handler := handler.NewIPv64Handler(ipv64Service)
+	providerZoneHandler := handler.NewProviderZoneHandler(providerZoneService)
 	whoisHandler := handler.NewWHOISHandler(whoisService, logService)
 
 	// Setup router
@@ -143,6 +147,7 @@ func main() {
 
 		// Accounts
 		protected.GET("/accounts", accountHandler.List)
+		protected.GET("/accounts/options", accountHandler.Options)
 		protected.POST("/accounts", accountHandler.Create)
 		protected.PUT("/accounts/:id", accountHandler.Update)
 		protected.DELETE("/accounts/:id", accountHandler.Delete)
@@ -217,6 +222,21 @@ func main() {
 		protected.GET("/dnshe/auto-renew", dnsheHandler.GetAutoRenewConfig)
 		protected.PUT("/dnshe/auto-renew", dnsheHandler.UpdateAutoRenewConfig)
 		protected.POST("/dnshe/auto-renew/trigger", dnsheHandler.TriggerAutoRenew)
+
+		// IPv64 management
+		protected.GET("/ipv64/accounts", ipv64Handler.ListAccounts)
+		protected.GET("/ipv64/accounts/:id/info", ipv64Handler.GetAccountInfo)
+		protected.GET("/ipv64/accounts/:id/domains", ipv64Handler.ListDomains)
+		protected.POST("/ipv64/accounts/:id/domains", ipv64Handler.CreateDomain)
+		protected.DELETE("/ipv64/accounts/:id/domains/:domainId", ipv64Handler.DeleteDomain)
+		protected.PUT("/ipv64/accounts/:id/domains/:domainId/resolution", ipv64Handler.SetDomainResolution)
+		protected.POST("/ipv64/accounts/:id/domains/:domainId/resolve-to-cloudflare", ipv64Handler.ResolveToCloudflare)
+
+		// Provider suffix settings (DNSHE / IPv64 registration zones and CF capability)
+		protected.GET("/provider-zones", providerZoneHandler.List)
+		protected.POST("/provider-zones", providerZoneHandler.Create)
+		protected.PUT("/provider-zones/:id", providerZoneHandler.Update)
+		protected.DELETE("/provider-zones/:id", providerZoneHandler.Delete)
 	}
 
 	log.Printf("Server starting on :%s", cfg.ServerPort)

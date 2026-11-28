@@ -294,6 +294,32 @@ func createTables() {
 		`ALTER TABLE cf_optimize ADD COLUMN intermediate_record_name TEXT DEFAULT ''`,
 		`ALTER TABLE cf_optimize ADD COLUMN intermediate_record_id TEXT DEFAULT ''`,
 		`ALTER TABLE cf_optimize ADD COLUMN validation_record_ids TEXT DEFAULT ''`,
+
+		// Configurable suffixes for free-subdomain providers (DNSHE, IPv64).
+		// Per-user list; supports_cloudflare controls whether domains under the
+		// suffix may be delegated to Cloudflare DNS.
+		`CREATE TABLE IF NOT EXISTS provider_zones (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			provider_type TEXT NOT NULL,
+			zone TEXT NOT NULL,
+			supports_cloudflare INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			UNIQUE(user_id, provider_type, zone),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_provider_zones_user_provider ON provider_zones(user_id, provider_type)`,
+		// Marks that the built-in suffix list was already seeded for a user and
+		// provider. Without it, deleting all suffixes would re-seed them on the
+		// next list request.
+		`CREATE TABLE IF NOT EXISTS provider_zone_seeds (
+			user_id INTEGER NOT NULL,
+			provider_type TEXT NOT NULL,
+			seeded_at DATETIME NOT NULL,
+			PRIMARY KEY (user_id, provider_type),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		)`,
 	}
 
 	for _, q := range queries {

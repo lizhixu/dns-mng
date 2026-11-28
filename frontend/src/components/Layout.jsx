@@ -3,7 +3,7 @@ import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { useLanguage } from '../LanguageContext';
 import { api } from '../api';
-import { FileText, Globe, Server, Settings, ChevronDown, X, Github, Menu, DatabaseBackup, Zap, Globe2, FileSearch, Bell } from 'lucide-react';
+import { FileText, Globe, Server, Settings, ChevronDown, X, Github, Menu, DatabaseBackup, Zap, Globe2, FileSearch, Bell, Network, ListPlus } from 'lucide-react';
 import ThemeSwitcher from './ThemeSwitcher';
 import LanguageSelect from './LanguageSelect';
 import BackToTop from './BackToTop';
@@ -141,6 +141,8 @@ const Layout = () => {
         { path: '/domains', icon: Globe, label: t.layout.domains },
         { path: '/accounts', icon: Server, label: t.accounts.title },
         { path: '/dnshe', icon: Globe2, label: t.layout.dnshe },
+        { path: '/ipv64', icon: Network, label: t.layout.ipv64 },
+        { path: '/provider-zones', icon: ListPlus, label: t.layout.providerZones },
         { path: '/cf-optimize', icon: Zap, label: t.cfOptimize.title },
         { path: '/whois', icon: FileSearch, label: t.whois.title },
         { path: '/logs', icon: FileText, label: t.layout.logsManagement },

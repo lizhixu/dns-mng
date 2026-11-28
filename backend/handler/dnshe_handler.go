@@ -76,7 +76,7 @@ func (h *DNSHEHandler) RegisterSubdomain(c *gin.Context) {
 	}
 	resp, err := h.dnsheService.RegisterSubdomain(c.Request.Context(), userID, accountID, req.Subdomain, req.Rootdomain)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(zoneErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, resp)
@@ -156,7 +156,7 @@ func (h *DNSHEHandler) ResolveToCloudflare(c *gin.Context) {
 	}
 	result, err := h.dnsheService.ResolveToCloudflare(c.Request.Context(), userID, accountID, domainID, req.CloudflareAccountID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		c.JSON(zoneErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, result)

@@ -21,6 +21,7 @@ type backupData struct {
 	WHOISConfig       *backupWHOISConfig       `json:"whois_config,omitempty"`
 	DNSHEAutoRenew    *backupDNSHEAutoRenew    `json:"dnshe_auto_renew,omitempty"`
 	CFOptimizeConfigs []backupCFOptimizeConfig `json:"cf_optimize_configs,omitempty"`
+	ProviderZones     *[]backupProviderZone    `json:"provider_zones,omitempty"`
 }
 
 type backupAccount struct {
@@ -91,6 +92,12 @@ type backupCFOptimizeConfig struct {
 	ValidationRecordIDs    string `json:"validation_record_ids,omitempty"`
 }
 
+type backupProviderZone struct {
+	ProviderType       string `json:"provider_type"`
+	Zone               string `json:"zone"`
+	SupportsCloudflare bool   `json:"supports_cloudflare"`
+}
+
 type backupFile struct {
 	Version    int        `json:"version"`
 	ExportedAt string     `json:"exported_at"`
@@ -115,6 +122,8 @@ type ImportResult struct {
 	DNSHEAutoRenewSkipped  bool `json:"dnshe_auto_renew_skipped"`
 	CFOptimizeImported     int  `json:"cf_optimize_imported"`
 	CFOptimizeSkipped      int  `json:"cf_optimize_skipped"`
+	ProviderZonesImported  int  `json:"provider_zones_imported"`
+	ProviderZonesSkipped   int  `json:"provider_zones_skipped"`
 }
 
 // ─── BackupService ──────────────────────────────────────────────
@@ -263,6 +272,12 @@ func (s *BackupService) Export(userID int64, password string) ([]byte, error) {
 		return nil, fmt.Errorf("export cf optimize configs: %w", err)
 	}
 	data.CFOptimizeConfigs = cfConfigs
+
+	zones, err := s.listProviderZones(userID)
+	if err != nil {
+		return nil, fmt.Errorf("export provider zones: %w", err)
+	}
+	data.ProviderZones = &zones
 
 	file := backupFile{
 		Version:    1,
@@ -526,6 +541,15 @@ func (s *BackupService) Import(userID int64, fileBytes []byte, password string, 
 		}
 	}
 
+	if file.Data.ProviderZones != nil {
+		providerZoneImported, providerZoneSkipped, err := s.importProviderZones(tx, userID, *file.Data.ProviderZones, overwrite)
+		if err != nil {
+			return nil, err
+		}
+		result.ProviderZonesImported = providerZoneImported
+		result.ProviderZonesSkipped = providerZoneSkipped
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit transaction: %w", err)
 	}
@@ -654,6 +678,27 @@ func (s *BackupService) getWHOISConfig(userID int64) (*backupWHOISConfig, error)
 	return &backupWHOISConfig{APIKey: apiKey}, nil
 }
 
+func (s *BackupService) listProviderZones(userID int64) ([]backupProviderZone, error) {
+	rows, err := database.DB.Query(
+		`SELECT provider_type, zone, supports_cloudflare FROM provider_zones WHERE user_id = ? ORDER BY provider_type ASC, zone ASC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var zones []backupProviderZone
+	for rows.Next() {
+		var z backupProviderZone
+		if err := rows.Scan(&z.ProviderType, &z.Zone, &z.SupportsCloudflare); err != nil {
+			return nil, err
+		}
+		zones = append(zones, z)
+	}
+	return zones, rows.Err()
+}
+
 func (s *BackupService) getDNSHEAutoRenew(userID int64) (*backupDNSHEAutoRenew, error) {
 	var enabled int
 	var daysBefore int
@@ -729,6 +774,55 @@ func (s *BackupService) importNotificationSetting(tx *sql.Tx, userID, accountID 
 		return fmt.Errorf("import notification setting %s: %w", dc.DomainName, err)
 	}
 	return nil
+}
+
+func (s *BackupService) importProviderZones(tx *sql.Tx, userID int64, zones []backupProviderZone, overwrite bool) (int, int, error) {
+	// Mark the default suffix lists as seeded for every supported provider so a
+	// restore cannot be silently repopulated with built-in defaults afterwards.
+	now := time.Now()
+	for _, providerType := range SupportedZoneProviders {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO provider_zone_seeds (user_id, provider_type, seeded_at) VALUES (?, ?, ?)`,
+			userID, providerType, now,
+		); err != nil {
+			return 0, 0, fmt.Errorf("mark provider zone seed on import: %w", err)
+		}
+	}
+
+	imported, skipped := 0, 0
+	for _, z := range zones {
+		providerType := strings.ToLower(strings.TrimSpace(z.ProviderType))
+		zone := strings.ToLower(strings.TrimSpace(z.Zone))
+		if !IsSupportedZoneProvider(providerType) || !providerZonePattern.MatchString(zone) {
+			skipped++
+			continue
+		}
+		var id int64
+		err := tx.QueryRow(
+			`SELECT id FROM provider_zones WHERE user_id = ? AND provider_type = ? AND zone = ?`,
+			userID, providerType, zone,
+		).Scan(&id)
+		if err == nil && !overwrite {
+			skipped++
+			continue
+		}
+		if err == sql.ErrNoRows {
+			_, err = tx.Exec(
+				`INSERT INTO provider_zones (user_id, provider_type, zone, supports_cloudflare, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+				userID, providerType, zone, z.SupportsCloudflare, now, now,
+			)
+		} else if err == nil {
+			_, err = tx.Exec(
+				`UPDATE provider_zones SET supports_cloudflare = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+				z.SupportsCloudflare, now, id, userID,
+			)
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("import provider zone %s: %w", zone, err)
+		}
+		imported++
+	}
+	return imported, skipped, nil
 }
 
 func (s *BackupService) importWHOISConfig(tx *sql.Tx, userID int64, cfg *backupWHOISConfig, overwrite bool) (bool, bool, error) {

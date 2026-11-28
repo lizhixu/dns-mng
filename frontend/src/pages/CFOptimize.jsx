@@ -100,7 +100,7 @@ const CFOptimize = () => {
         try {
             const [configsData, accountsData, domainsRes] = await Promise.all([
                 api.cfOptimizeList(),
-                api.getAccounts(),
+                api.getAccountOptions(),
                 api.getAllDomains(),
             ]);
             setConfigs(configsData);

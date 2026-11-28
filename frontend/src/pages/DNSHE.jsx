@@ -3,13 +3,12 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import {
     Globe2, Search, RefreshCw, Plus, Trash2, RotateCw, ExternalLink,
-    Server, Calendar, AlertCircle, CheckCircle, ToggleLeft, ToggleRight, Loader, Cloud
+    Server, Calendar, AlertCircle, CheckCircle, ToggleLeft, ToggleRight, Loader, Cloud, Settings2
 } from 'lucide-react';
 import Modal from '../components/Modal';
-
-const PRESET_ROOT_DOMAINS = ['cc.cd', 'de5.net', 'bot.cd', 'ccwu.cc', 'bbroot.com', 'ddns.ge'];
 import ConfirmDialog from '../components/ConfirmDialog';
 import { useLanguage } from '../LanguageContext';
+import { findZoneForDomain } from '../utils/providerZones';
 
 const DNSHE = () => {
     const { t, language } = useLanguage();
@@ -38,7 +37,8 @@ const DNSHE = () => {
     const [registerForm, setRegisterForm] = useState({ subdomain: '', rootdomain: '' });
     const [registerSubmitting, setRegisterSubmitting] = useState(false);
     const [registerError, setRegisterError] = useState('');
-    const [useCustomRoot, setUseCustomRoot] = useState(false);
+    const [rootZones, setRootZones] = useState([]);
+    const [zonesLoading, setZonesLoading] = useState(false);
 
     // Delete confirm
     const [deleteTarget, setDeleteTarget] = useState(null);
@@ -92,12 +92,30 @@ const DNSHE = () => {
         }
     }, []);
 
+    const loadRootZones = useCallback(async () => {
+        setZonesLoading(true);
+        try {
+            const data = await api.getProviderZones('dnshe');
+            const list = Array.isArray(data) ? data : [];
+            setRootZones(list);
+            setRegisterForm(prev => {
+                if (prev.rootdomain || list.length === 0) return prev;
+                return { ...prev, rootdomain: list[0].zone };
+            });
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setZonesLoading(false);
+        }
+    }, []);
+
     useEffect(() => {
         if (fetchedRef.current) return;
         fetchedRef.current = true;
         loadAccounts();
         loadAutoRenew();
-    }, [loadAccounts, loadAutoRenew]);
+        loadRootZones();
+    }, [loadAccounts, loadAutoRenew, loadRootZones]);
 
     const loadDomains = useCallback(async (forceRefresh = false) => {
         if (!selectedAccountId) {
@@ -175,8 +193,7 @@ const DNSHE = () => {
             });
             showSuccess(t.dnshe.register.success.replace('{domain}', resp.full_domain || `${registerForm.subdomain}.${registerForm.rootdomain}`));
             setRegisterOpen(false);
-            setRegisterForm({ subdomain: '', rootdomain: '' });
-            setUseCustomRoot(false);
+            setRegisterForm({ subdomain: '', rootdomain: rootZones[0]?.zone || '' });
             await loadDomains(true);
             loadQuota();
         } catch (err) {
@@ -228,7 +245,7 @@ const DNSHE = () => {
         setCfError('');
         setCfSelectedAccountId('');
         try {
-            const data = await api.getAccounts();
+            const data = await api.getAccountOptions();
             const cfList = (Array.isArray(data) ? data : (data.accounts || [])).filter(a => a.provider_type === 'cloudflare');
             setCfAccounts(cfList);
             if (cfList.length > 0) {
@@ -467,15 +484,35 @@ const DNSHE = () => {
 
                     {/* Register button + search */}
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
-                        <button
-                            onClick={() => setRegisterOpen(true)}
-                            className="btn btn-primary"
-                            style={{ height: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
-                            disabled={!selectedAccountId}
-                        >
-                            <Plus size={15} />
-                            {t.dnshe.register.button}
-                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <button
+                                onClick={() => {
+                                    setRegisterOpen(true);
+                                    // Always fall back to a suffix that still exists in the
+                                    // configured list, so a newly deleted suffix is not kept.
+                                    setRegisterForm(prev => (
+                                        rootZones.some(z => z.zone === prev.rootdomain)
+                                            ? prev
+                                            : { ...prev, rootdomain: rootZones[0]?.zone || '' }
+                                    ));
+                                }}
+                                className="btn btn-primary"
+                                style={{ height: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                                disabled={!selectedAccountId}
+                            >
+                                <Plus size={15} />
+                                {t.dnshe.register.button}
+                            </button>
+                            <Link
+                                to="/provider-zones"
+                                className="btn btn-secondary"
+                                style={{ height: '34px', padding: '0 12px', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                                title={t.providerZones.title}
+                            >
+                                <Settings2 size={15} />
+                                {t.providerZones.title}
+                            </Link>
+                        </div>
                         <div className="search-box-fixed" style={{ position: 'relative' }}>
                             <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)' }} />
                             <input
@@ -505,6 +542,8 @@ const DNSHE = () => {
                             )}
                             {filteredDomains.map(domain => {
                                 const usesDNSHE = domain.uses_dnshe_dns !== false; // default true when undefined
+                                const zoneCfg = findZoneForDomain(domain.name, rootZones);
+                                const cfSupported = !!(zoneCfg && zoneCfg.supports_cloudflare);
                                 return (
                                     <div key={`${domain.account_id}-${domain.id}`} className="domain-list-card">
                                         <div className="domain-card-layout" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
@@ -563,8 +602,9 @@ const DNSHE = () => {
                                                 <button
                                                     onClick={() => openCfModal(domain)}
                                                     className="btn btn-secondary"
-                                                    title={t.dnshe.resolveToCF.button}
-                                                    style={{ fontSize: '13px', padding: '0 10px', height: '32px', display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+                                                    title={cfSupported ? t.dnshe.resolveToCF.button : t.dnshe.resolveToCF.notSupported}
+                                                    style={{ fontSize: '13px', padding: '0 10px', height: '32px', display: 'flex', alignItems: 'center', gap: '0.3rem', opacity: cfSupported ? 1 : 0.55 }}
+                                                    disabled={!cfSupported}
                                                 >
                                                     <Cloud size={13} />
                                                     {t.dnshe.resolveToCF.button}
@@ -624,39 +664,26 @@ const DNSHE = () => {
                         <label className="form-label" style={{ fontSize: '0.85rem' }}>{t.dnshe.register.rootdomain}</label>
                         <select
                             className="form-input"
-                            value={useCustomRoot ? '__custom__' : registerForm.rootdomain}
-                            onChange={e => {
-                                if (e.target.value === '__custom__') {
-                                    setUseCustomRoot(true);
-                                    setRegisterForm(prev => ({ ...prev, rootdomain: '' }));
-                                } else {
-                                    setUseCustomRoot(false);
-                                    setRegisterForm(prev => ({ ...prev, rootdomain: e.target.value }));
-                                }
-                            }}
-                            style={{ height: '36px', marginBottom: useCustomRoot ? '0.5rem' : 0 }}
+                            value={registerForm.rootdomain}
+                            onChange={e => setRegisterForm(prev => ({ ...prev, rootdomain: e.target.value }))}
+                            required
+                            disabled={zonesLoading || rootZones.length === 0}
+                            style={{ height: '36px' }}
                         >
                             <option value="" disabled>{t.dnshe.register.rootdomainSelect}</option>
-                            {PRESET_ROOT_DOMAINS.map(d => (
-                                <option key={d} value={d}>{d}</option>
+                            {rootZones.map(z => (
+                                <option key={z.id} value={z.zone}>{z.zone}</option>
                             ))}
-                            <option value="__custom__">{t.dnshe.register.rootdomainCustom}</option>
                         </select>
-                        {useCustomRoot && (
-                            <input
-                                type="text"
-                                className="form-input"
-                                placeholder={t.dnshe.register.rootdomainPlaceholder}
-                                value={registerForm.rootdomain}
-                                onChange={e => setRegisterForm(prev => ({ ...prev, rootdomain: e.target.value }))}
-                                required
-                                style={{ height: '36px' }}
-                            />
+                        {!zonesLoading && rootZones.length === 0 && (
+                            <p style={{ fontSize: '0.78rem', color: 'var(--danger)', margin: '0.4rem 0 0' }}>
+                                {t.dnshe.register.noZones}
+                            </p>
                         )}
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.5rem' }}>
                         <button type="button" onClick={() => setRegisterOpen(false)} className="btn btn-ghost">{t.common.cancel}</button>
-                        <button type="submit" className="btn btn-primary" disabled={registerSubmitting}>
+                        <button type="submit" className="btn btn-primary" disabled={registerSubmitting || rootZones.length === 0}>
                             {registerSubmitting ? <div className="spinner" style={{ width: '1rem', height: '1rem', borderWidth: '2px' }}></div> : t.dnshe.register.button}
                         </button>
                     </div>

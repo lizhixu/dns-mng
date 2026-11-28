@@ -35,6 +35,26 @@ func (h *AccountHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, accounts)
 }
 
+// Options returns a sanitized account list (no API keys) for dropdowns whose
+// responses are persisted by APILogger.
+func (h *AccountHandler) Options(c *gin.Context) {
+	userID := middleware.GetUserID(c)
+	accounts, err := h.accountService.List(userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	options := make([]models.AccountOption, 0, len(accounts))
+	for _, account := range accounts {
+		options = append(options, models.AccountOption{
+			ID:           account.ID,
+			Name:         account.Name,
+			ProviderType: account.ProviderType,
+		})
+	}
+	c.JSON(http.StatusOK, options)
+}
+
 func (h *AccountHandler) Create(c *gin.Context) {
 	userID := middleware.GetUserID(c)
 	var req models.CreateAccountRequest

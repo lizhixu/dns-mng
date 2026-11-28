@@ -569,6 +569,106 @@ export const api = {
         return handleResponse(response);
     },
 
+    // IPv64 management
+    ipv64GetAccounts: async () => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts`, {
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
+    ipv64GetAccountInfo: async (accountId) => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts/${accountId}/info`, {
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
+    ipv64ListDomains: async (accountId) => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts/${accountId}/domains`, {
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
+    ipv64CreateDomain: async (accountId, data) => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts/${accountId}/domains`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify(data),
+        });
+        return handleResponse(response);
+    },
+
+    ipv64DeleteDomain: async (accountId, domainName) => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts/${accountId}/domains/${encodeURIComponent(domainName)}`, {
+            method: 'DELETE',
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
+    ipv64SetResolution: async (accountId, domainName, data) => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts/${accountId}/domains/${encodeURIComponent(domainName)}/resolution`, {
+            method: 'PUT',
+            headers: getHeaders(),
+            body: JSON.stringify(data),
+        });
+        return handleResponse(response);
+    },
+
+    ipv64ResolveToCloudflare: async (accountId, domainName, data) => {
+        const response = await fetch(`${API_BASE}/ipv64/accounts/${accountId}/domains/${encodeURIComponent(domainName)}/resolve-to-cloudflare`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify(data),
+        });
+        return handleResponse(response);
+    },
+
+    // Sanitized account list for dropdowns (no API keys)
+    getAccountOptions: async () => {
+        const response = await fetch(`${API_BASE}/accounts/options`, {
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
+    // Provider suffix settings (DNSHE / IPv64)
+    getProviderZones: async (provider = '') => {
+        const query = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+        const response = await fetch(`${API_BASE}/provider-zones${query}`, {
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
+    createProviderZone: async (data) => {
+        const response = await fetch(`${API_BASE}/provider-zones`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify(data),
+        });
+        return handleResponse(response);
+    },
+
+    updateProviderZone: async (id, data) => {
+        const response = await fetch(`${API_BASE}/provider-zones/${id}`, {
+            method: 'PUT',
+            headers: getHeaders(),
+            body: JSON.stringify(data),
+        });
+        return handleResponse(response);
+    },
+
+    deleteProviderZone: async (id) => {
+        const response = await fetch(`${API_BASE}/provider-zones/${id}`, {
+            method: 'DELETE',
+            headers: getHeaders(),
+        });
+        return handleResponse(response);
+    },
+
     // WHOIS Lookup
     getWHOISConfig: async () => {
         const response = await fetch(`${API_BASE}/whois/config`, {

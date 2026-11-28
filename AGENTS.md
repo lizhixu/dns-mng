@@ -116,6 +116,7 @@ Cloudflare 维护注意：`backend/provider/cloudflare/client.go` 的 `ListZones
 - `POST /api/accounts`
 - `PUT /api/accounts/:id`
 - `DELETE /api/accounts/:id`
+- `GET /api/accounts/options`：仅返回 `{ id, name, provider_type }`，供前端下拉选择使用；该响应会被 `APILogger` 落库，因此不得包含 `api_key`。需要展示/复制 API Key 的账户管理页仍使用 `GET /api/accounts`。
 
 域名/记录：
 
@@ -143,7 +144,7 @@ Cloudflare 维护注意：`backend/provider/cloudflare/client.go` 的 `ListZones
 - 续费链接 `renewal_url`。
 - 软删除标记 `deleted_at`。
 - `last_sync_at`、`provider_updated_on`。
-- `uses_dnshe_dns`：标记 DNSHE 域名是否仍使用 DNSHE 自身解析。
+- `uses_dnshe_dns`：解析归属标记，DNSHE 与 IPv64 共用（历史列名）；`false` 表示域名已委派到第三方解析。
 
 刷新逻辑：
 
@@ -257,6 +258,7 @@ Token 管理：
 - WHOIS 配置。
 - DNSHE 自动续期配置。
 - CF 优选配置。
+- 后缀设置（`provider_zones`，导入时会同时写入 `provider_zone_seeds` 标记，避免导入后又被内置默认值补全）。
 
 要求：
 
@@ -316,6 +318,69 @@ DNSHE 第三方解析域名处理：
 - `uses_dnshe_dns=false` 的 DNSHE 域名在“所有域名”中会被过滤，避免与第三方服务商账号重复。
 - DNSHE 缓存中的续期日期/续费链接可用于回填同名第三方域名。
 
+后缀与 Cloudflare 能力：
+
+- 注册子域名的 `rootdomain` 必须存在于当前用户的后缀设置（`provider_zones`，`provider_type=dnshe`），否则返回 `unsupported DNSHE root domain ...`。
+- 一键解析到 Cloudflare 前会校验该后缀的 `supports_cloudflare`，未开启时直接报错且不创建 Cloudflare zone。
+- 新建 NS 记录失败时会回滚本次已创建的 NS 记录，避免半完成状态。
+
+### IPv64 管理
+
+页面：`/ipv64`
+
+后端路由（均在 `protected` 组）：
+
+- `GET /api/ipv64/accounts`：当前用户的 IPv64 账户列表（响应前清空 `api_key`，避免写入 `api_call_logs`）。
+- `GET /api/ipv64/accounts/:id/info`：套餐与用量（域名额度、24 小时更新次数、自有域名额度）。
+- `GET /api/ipv64/accounts/:id/domains`：域名列表及解析归属标记。
+- `POST /api/ipv64/accounts/:id/domains`：注册域名，请求体 `{ "name": "...", "zone": "..." }`。
+- `DELETE /api/ipv64/accounts/:id/domains/:domainId`：删除域名（`:domainId` 即完整域名）。
+- `PUT /api/ipv64/accounts/:id/domains/:domainId/resolution`：更新解析归属，请求体 `{ "uses_provider_dns": true }`。
+- `POST /api/ipv64/accounts/:id/domains/:domainId/resolve-to-cloudflare`：委派到 Cloudflare，请求体 `{ "cloudflare_account_id": 1 }`。
+
+功能：
+
+- IPv64 账号列表与套餐/额度信息（含域名额度与自有域名额度）。
+- 注册、删除免费二级域名（内置默认 19 种后缀，可在后缀设置中增删）。
+- 配置域名是否使用 IPv64 自身解析。
+- 一键解析到 Cloudflare：创建/复用 zone，先补建 Cloudflare nameserver 的 NS 记录（失败时回滚已创建的 NS），再清理旧的 apex NS 记录，最后把域名标记为第三方解析。
+
+实现说明：
+
+- 页面使用 IPv64 REST API v2（`https://ipv64.net/api/v2`，`backend/provider/ipv64/client_v2.go`）；通用 `DNSProvider` 仍使用旧版 `api.php`，两者互不影响。
+- 注册域名限制：3-64 位小写字母/数字/连字符，不能以连字符开头或结尾；后缀必须已在本用户的后缀设置（`provider_zones`）中配置，内置默认列表常量 `IPv64DefaultZones` 仅用于首次灌入和兜底。
+- 解析归属复用 `domain_cache.uses_dnshe_dns` 列存储（历史命名），IPv64 API 对外字段为 `uses_provider_dns`。
+- `uses_dnshe_dns=false` 的 IPv64 域名同样从“所有域名”过滤，且不参与刷新时的 `domains_to_delete` 误判。
+- 账户列表与域名相关接口不返回 `update_token`；页面不提供 token 轮换，避免敏感值落库到 `api_call_logs`。
+
+### 后缀设置（DNSHE / IPv64 共用）
+
+页面：`/provider-zones`（侧边栏「后缀设置」，位于 IPv64 之后）
+
+后端路由（均在 `protected` 组）：
+
+- `GET /api/provider-zones?provider=dnshe|ipv64`：返回当前用户该服务商的后缀列表；不传 `provider` 返回全部。
+- `POST /api/provider-zones`：新增后缀，请求体 `{ "provider_type": "dnshe", "zone": "example.com", "supports_cloudflare": true }`。
+- `PUT /api/provider-zones/:id`：更新后缀名和/或 Cloudflare 委派能力，字段均为可选。
+- `DELETE /api/provider-zones/:id`：删除后缀配置（不影响服务商侧已注册域名）。
+
+数据表：
+
+- `provider_zones`：`user_id`、`provider_type`、`zone`、`supports_cloudflare`，`UNIQUE(user_id, provider_type, zone)`。
+- `provider_zone_seeds`：`PRIMARY KEY(user_id, provider_type)`，记录该用户该服务商是否已灌入内置默认后缀；避免用户删空后缀后下次请求又被默认值复活。
+
+行为约定：
+
+- 后缀配置为用户级，不同用户互不影响；`SupportedZoneProviders = dnshe, ipv64`。
+- 首次访问时按内置默认列表灌入：DNSHE 6 个后缀（均支持 CF 委派），IPv64 19 个后缀（仅 `ipv64.net`、`ipv64.de`、`home64.de` 支持 CF 委派）。
+- 注册校验：`DNSHEService.RegisterSubdomain` 与 `IPv64Service.CreateDomain` 会拒绝未在 `provider_zones` 中配置的后缀；错误提示要求先到后缀设置添加。
+- CF 委派校验：`DNSHEService.ResolveToCloudflare` 与 `IPv64Service.ResolveToCloudflare` 在创建 Cloudflare zone / NS 记录之前检查 `supports_cloudflare`，未开启时直接返回 `suffix %s is not configured to support Cloudflare delegation`，不会产生任何 Cloudflare 侧副作用。
+- 前端在域名卡片上通过 `findZoneForDomain`（`frontend/src/utils/providerZones.js`，最长后缀匹配）判断该域名后缀是否支持 CF 委派，不支持时禁用「解析至 Cloudflare」按钮并提示 `resolveToCF.notSupported`。
+- 后端 provider 服务在 `zoneService` 为 nil 时保留旧的白名单兜底（IPv64 走 `isIPv64DefaultZone`），便于单元测试或独立调用。
+- 后缀相关错误统一使用 `service.ZoneConfigError` 类型，handler 通过 `zoneErrorStatus(err)` 映射为 HTTP 400（其他错误仍为 500），前端可直接展示原始错误信息。
+- 后缀名只做格式校验（小写域名、至少两级），不会调用服务商接口校验后缀是否真实可用。
+- 回归测试：`backend/service/provider_zone_service_test.go` 覆盖「首次访问灌入默认值」「删空后不会被重新灌入」「CRUD/能力校验/跨用户隔离」「最长后缀匹配」四条路径。
+
 ### WHOIS 查询
 
 页面：`/whois`
@@ -366,6 +431,7 @@ DNSHE 第三方解析域名处理：
   - 最大打开连接数 10。
   - 最大空闲连接数 5。
 - `.env.example` 提到 Windows host build 会 fallback 到 sqlite；Turso/libSQL 建议用 Linux/Docker 镜像运行。
+- 新增表 `provider_zones`（用户级后缀配置）与 `provider_zone_seeds`（默认后缀灌入标记），删除用户时随 `users` 级联清理。
 - 仓库中存在 `dns-mng.db`、`backend/dns-mng.db` 和若干 `.exe` 构建产物，应避免误提交新的二进制或数据库文件。
 
 ## 前端页面与路由
@@ -375,6 +441,8 @@ DNSHE 第三方解析域名处理：
 - `/login`
 - `/domains`
 - `/dnshe`
+- `/ipv64`
+- `/provider-zones`
 - `/accounts`
 - `/accounts/:accountId/domains`
 - `/accounts/:accountId/domains/:domainId/records`
@@ -398,9 +466,18 @@ DNSHE 第三方解析域名处理：
 - 账户下域名管理页 `/accounts/:accountId/domains` 的顶部返回按钮应返回浏览器上一页，而不是固定跳转账户列表。
 - DNS 记录页 `/accounts/:accountId/domains/:domainId/records` 的顶部返回按钮应返回浏览器上一页，而不是固定跳转域名列表。
 - 新增页面需考虑移动端布局、暗色主题、401 自动跳转登录逻辑。
+- `App.jsx` 对体积较大的页面（`DNSHE`、`IPv64`、`ProviderZones`）使用 `React.lazy` + `Suspense` 按需加载，避免主包超过 Vite 500 kB 警告阈值；新增类似页面时沿用该方式。
 
 ## 最近功能/变更线索
 
+- 新增后缀设置页 `/provider-zones`
+  - DNSHE 与 IPv64 共用，用户可增删后缀并配置每个后缀是否支持解析到 Cloudflare。
+  - 注册域名与「解析至 Cloudflare」都按该配置校验；未配置的后缀无法注册，未开启 CF 的后缀无法委派。
+  - 新增 `provider_zones`、`provider_zone_seeds` 表与 `/api/provider-zones` CRUD 路由。
+- 新增 IPv64 独立管理页 `/ipv64`
+  - 基于 IPv64 REST API v2 展示套餐/额度，支持注册、删除免费二级域名。
+  - 支持解析归属切换与一键委派到 Cloudflare。
+  - 通用 `DNSProvider` 仍走旧版 `api.php`。
 - `c2d40e3 Remove WHOIS enable/disable toggle`
   - 移除 WHOIS 启用/禁用开关。
   - 涉及 `backend/database/database.go`、`backend/models/whois.go`、`backend/service/whois_service.go`、前端 WHOIS 页和中英文文案。

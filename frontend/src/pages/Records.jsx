@@ -61,7 +61,7 @@ const Records = () => {
                 const [recordsData, domainData, accountsData, providersData] = await Promise.all([
                     api.getRecords(accountId, domainId),
                     api.getDomain(accountId, domainId),
-                    api.getAccounts(),
+                    api.getAccountOptions(),
                     api.getProviders()
                 ]);
 

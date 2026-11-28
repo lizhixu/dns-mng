@@ -20,8 +20,9 @@ type Domain struct {
 	RenewalDate string `json:"renewal_date,omitempty"`
 	RenewalURL  string `json:"renewal_url,omitempty"`
 	CacheSynced bool   `json:"cache_synced,omitempty"`
-	// UsesDNSHEDNS indicates whether the domain uses DNSHE's own DNS resolution.
-	// Only set for DNSHE-account domains. nil for non-DNSHE domains.
+	// UsesDNSHEDNS indicates whether the domain still uses its provider's own
+	// DNS resolution. Shared by the free-subdomain providers (DNSHE, IPv64);
+	// nil for other providers.
 	UsesDNSHEDNS *bool `json:"uses_dnshe_dns,omitempty"`
 	// Notification settings from notification_settings table (nil if not configured)
 	NotifyDaysBefore *int  `json:"notify_days_before,omitempty"`
