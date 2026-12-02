@@ -8,6 +8,7 @@ import (
 	"dns-mng/provider/cloudflare"
 	"fmt"
 	"log"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -57,6 +58,55 @@ func getCNAMESegment(cname string) string {
 		return parts[0]
 	}
 	return ""
+}
+
+// normalizeOriginType normalizes the origin record type. Empty means A (legacy default).
+func normalizeOriginType(originType string) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(originType)) {
+	case "", "A":
+		return "A", nil
+	case "AAAA":
+		return "AAAA", nil
+	case "CNAME":
+		return "CNAME", nil
+	}
+	return "", fmt.Errorf("unsupported origin record type: %s (only A, AAAA, CNAME)", originType)
+}
+
+// normalizeOriginValue validates the origin value against the record type.
+// A/AAAA must be an IP of the matching family, CNAME must be a hostname that
+// does not point back to the records created by this config (loop).
+func normalizeOriginValue(originType, value, zoneName, originRecordName, cnameRecordName string) (string, error) {
+	v := strings.TrimSpace(value)
+	v = strings.TrimSuffix(v, ".")
+
+	switch originType {
+	case "A":
+		ip := net.ParseIP(v)
+		if ip == nil || ip.To4() == nil {
+			return "", fmt.Errorf("源站 IPv4 地址不合法: %s", value)
+		}
+		return ip.To4().String(), nil
+	case "AAAA":
+		ip := net.ParseIP(v)
+		if ip == nil || ip.To4() != nil {
+			return "", fmt.Errorf("源站 IPv6 地址不合法: %s", value)
+		}
+		return ip.String(), nil
+	case "CNAME":
+		lower := strings.ToLower(v)
+		if net.ParseIP(lower) != nil {
+			return "", fmt.Errorf("源站为 CNAME 类型时需填写域名而非 IP: %s", value)
+		}
+		if lower == "" || !strings.Contains(lower, ".") || strings.ContainsAny(lower, " \t\r\n/") {
+			return "", fmt.Errorf("源站回源域名不合法: %s", value)
+		}
+		if lower == strings.ToLower(zoneName) || lower == strings.ToLower(originRecordName) || lower == strings.ToLower(cnameRecordName) {
+			return "", fmt.Errorf("源站回源域名不能指向域名本身或本配置生成的记录: %s", value)
+		}
+		return lower, nil
+	}
+	return "", fmt.Errorf("unsupported origin record type: %s", originType)
 }
 
 // extractBaseIntermediatePrefix extracts the base intermediate prefix by stripping
@@ -118,6 +168,11 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 	cnameTarget := strings.TrimSpace(req.CnameTarget)
 	intermediatePrefix := strings.TrimSpace(req.IntermediatePrefix)
 
+	originType, err := normalizeOriginType(req.OriginType)
+	if err != nil {
+		return nil, err
+	}
+
 	if cnameTarget == "" {
 		cnameTarget = "cloudflare.468123.xyz"
 	}
@@ -148,28 +203,33 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 	}
 	customHostname := cnameRecordName
 
+	originIP, err = normalizeOriginValue(originType, originIP, zoneName, originRecordName, cnameRecordName)
+	if err != nil {
+		return nil, err
+	}
+
 	// Fetch all existing records in the zone for smart reuse
 	records, err := s.client.ListRecords(ctx, apiToken, zoneID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list DNS records: %w", err)
 	}
 
-	// 4. Create/Update origin A record (proxied)
+	// 4. Create/Update origin record (proxied), type A / AAAA / CNAME
 	var originRecordID string
 	var createdOriginID string
-	existingOrigin := findRecord(records, originRecordName, "A")
+	existingOrigin := findRecord(records, originRecordName, originType)
 	if existingOrigin != nil {
-		log.Printf("[CF Optimize] Updating existing origin A record: %s -> %s", originRecordName, originIP)
-		updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingOrigin.ID, "A", originRecordName, originIP, 1, true)
+		log.Printf("[CF Optimize] Updating existing origin %s record: %s -> %s", originType, originRecordName, originIP)
+		updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingOrigin.ID, originType, originRecordName, originIP, 1, true)
 		if err != nil {
-			return nil, fmt.Errorf("failed to update origin A record: %w", err)
+			return nil, fmt.Errorf("failed to update origin %s record: %w", originType, err)
 		}
 		originRecordID = updated.ID
 	} else {
-		log.Printf("[CF Optimize] Creating origin A record: %s -> %s", originRecordName, originIP)
-		newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, "A", originRecordName, originIP, 1, true)
+		log.Printf("[CF Optimize] Creating origin %s record: %s -> %s", originType, originRecordName, originIP)
+		newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, originType, originRecordName, originIP, 1, true)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create origin A record: %w", err)
+			return nil, fmt.Errorf("failed to create origin %s record: %w", originType, err)
 		}
 		originRecordID = newRec.ID
 		createdOriginID = newRec.ID
@@ -340,12 +400,12 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 	now := time.Now()
 	result, err := database.DB.Exec(
 		`INSERT INTO cf_optimize
-			(user_id, account_id, zone_id, zone_name, origin_ip, origin_record_name, origin_record_id,
+			(user_id, account_id, zone_id, zone_name, origin_ip, origin_type, origin_record_name, origin_record_id,
 			 cname_target, cname_record_name, cname_record_id, custom_hostname, custom_hostname_id,
 			 status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
 			 created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		userID, accountID, zoneID, zoneName, originIP, originRecordName, originRecordID,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		userID, accountID, zoneID, zoneName, originIP, originType, originRecordName, originRecordID,
 		cnameTarget, cnameRecordName, cnameRecordID, customHostname, customHostnameID,
 		status, sslStatus, intermediateRecordName, intermediateRecordID, validationRecordIDsJoined,
 		now, now,
@@ -379,6 +439,7 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 		ZoneID:                 zoneID,
 		ZoneName:               zoneName,
 		OriginIP:               originIP,
+		OriginType:             originType,
 		OriginRecordName:       originRecordName,
 		OriginRecordID:         originRecordID,
 		CnameTarget:            cnameTarget,
@@ -399,7 +460,7 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 // List returns all CF optimize configs for a user
 func (s *CFOptimizeService) List(userID int64) ([]models.CFOptimize, error) {
 	rows, err := database.DB.Query(
-		`SELECT id, user_id, account_id, zone_id, zone_name, origin_ip, origin_record_name, origin_record_id,
+		`SELECT id, user_id, account_id, zone_id, zone_name, origin_ip, COALESCE(origin_type, 'A'), origin_record_name, origin_record_id,
 		        cname_target, cname_record_name, cname_record_id, custom_hostname, custom_hostname_id,
 		        status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
 		        created_at, updated_at
@@ -414,7 +475,7 @@ func (s *CFOptimizeService) List(userID int64) ([]models.CFOptimize, error) {
 	for rows.Next() {
 		var c models.CFOptimize
 		if err := rows.Scan(
-			&c.ID, &c.UserID, &c.AccountID, &c.ZoneID, &c.ZoneName, &c.OriginIP,
+			&c.ID, &c.UserID, &c.AccountID, &c.ZoneID, &c.ZoneName, &c.OriginIP, &c.OriginType,
 			&c.OriginRecordName, &c.OriginRecordID, &c.CnameTarget, &c.CnameRecordName,
 			&c.CnameRecordID, &c.CustomHostname, &c.CustomHostnameID,
 			&c.Status, &c.SSLStatus, &c.IntermediateRecordName, &c.IntermediateRecordID, &c.ValidationRecordIDs,
@@ -559,13 +620,13 @@ func (s *CFOptimizeService) Delete(ctx context.Context, userID, configID int64, 
 func (s *CFOptimizeService) get(userID, configID int64) (*models.CFOptimize, error) {
 	var c models.CFOptimize
 	err := database.DB.QueryRow(
-		`SELECT id, user_id, account_id, zone_id, zone_name, origin_ip, origin_record_name, origin_record_id,
+		`SELECT id, user_id, account_id, zone_id, zone_name, origin_ip, COALESCE(origin_type, 'A'), origin_record_name, origin_record_id,
 		        cname_target, cname_record_name, cname_record_id, custom_hostname, custom_hostname_id,
 		        status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
 		        created_at, updated_at
 		 FROM cf_optimize WHERE id = ? AND user_id = ?`, configID, userID,
 	).Scan(
-		&c.ID, &c.UserID, &c.AccountID, &c.ZoneID, &c.ZoneName, &c.OriginIP,
+		&c.ID, &c.UserID, &c.AccountID, &c.ZoneID, &c.ZoneName, &c.OriginIP, &c.OriginType,
 		&c.OriginRecordName, &c.OriginRecordID, &c.CnameTarget, &c.CnameRecordName,
 		&c.CnameRecordID, &c.CustomHostname, &c.CustomHostnameID,
 		&c.Status, &c.SSLStatus, &c.IntermediateRecordName, &c.IntermediateRecordID, &c.ValidationRecordIDs,
@@ -612,6 +673,14 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 
 	// Normalize inputs
 	originIP := strings.TrimSpace(req.OriginIP)
+	originType := config.OriginType
+	if strings.TrimSpace(req.OriginType) != "" {
+		originType = req.OriginType
+	}
+	originType, err = normalizeOriginType(originType)
+	if err != nil {
+		return nil, err
+	}
 	cnameTarget := strings.TrimSpace(req.CnameTarget)
 	if cnameTarget == "" {
 		cnameTarget = "cloudflare.468123.xyz"
@@ -623,6 +692,11 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 	originRecordName := "origin." + zoneName
 	if cleanHost != "" {
 		originRecordName = fmt.Sprintf("origin-%s.%s", cleanHost, zoneName)
+	}
+
+	originIP, err = normalizeOriginValue(originType, originIP, zoneName, originRecordName, config.CustomHostname)
+	if err != nil {
+		return nil, err
 	}
 
 	oldCnameSeg := getCNAMESegment(config.CnameTarget)
@@ -637,16 +711,18 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 		return nil, fmt.Errorf("failed to list DNS records: %w", err)
 	}
 
-	// 3. Update origin A record if IP or record name changed
+	// 3. Update origin record if type, value or record name changed
 	originRecordID := config.OriginRecordID
 	originNameChanged := (originRecordName != config.OriginRecordName)
+	originTypeChanged := (originType != strings.ToUpper(strings.TrimSpace(config.OriginType)))
 	originIPChanged := (originIP != config.OriginIP)
 
-	if originNameChanged || originIPChanged {
-		log.Printf("[CF Optimize] Origin record changed. IP: %s -> %s, Name: %s -> %s", config.OriginIP, originIP, config.OriginRecordName, originRecordName)
+	if originNameChanged || originTypeChanged || originIPChanged {
+		log.Printf("[CF Optimize] Origin record changed. Type: %s -> %s, Value: %s -> %s, Name: %s -> %s",
+			config.OriginType, originType, config.OriginIP, originIP, config.OriginRecordName, originRecordName)
 
-		if originNameChanged {
-			// Clean up old origin record if not used elsewhere
+		if originNameChanged || originTypeChanged {
+			// 记录名或类型变化时旧记录无法复用（Cloudflare 记录类型不可变更），删除后重建
 			if config.OriginRecordID != "" {
 				var count int
 				err := database.DB.QueryRow(
@@ -662,22 +738,22 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 			}
 
 			// Create new origin record
-			newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, "A", originRecordName, originIP, 1, true)
+			newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, originType, originRecordName, originIP, 1, true)
 			if err != nil {
-				return nil, fmt.Errorf("failed to create new origin A record: %w", err)
+				return nil, fmt.Errorf("failed to create new origin %s record: %w", originType, err)
 			}
 			originRecordID = newRec.ID
 		} else {
-			// Name is same, IP changed. Update it.
+			// Name and type are same, value changed. Update it.
 			if originRecordID != "" {
-				_, err = s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, originRecordID, "A", originRecordName, originIP, 1, true)
+				_, err = s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, originRecordID, originType, originRecordName, originIP, 1, true)
 				if err != nil {
-					return nil, fmt.Errorf("failed to update origin A record: %w", err)
+					return nil, fmt.Errorf("failed to update origin %s record: %w", originType, err)
 				}
 			} else {
-				newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, "A", originRecordName, originIP, 1, true)
+				newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, originType, originRecordName, originIP, 1, true)
 				if err != nil {
-					return nil, fmt.Errorf("failed to create origin A record: %w", err)
+					return nil, fmt.Errorf("failed to create origin %s record: %w", originType, err)
 				}
 				originRecordID = newRec.ID
 			}
@@ -769,10 +845,10 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 
 	_, err = database.DB.Exec(
 		`UPDATE cf_optimize 
-		 SET origin_ip = ?, origin_record_name = ?, origin_record_id = ?, cname_target = ?, 
+		 SET origin_ip = ?, origin_type = ?, origin_record_name = ?, origin_record_id = ?, cname_target = ?, 
 		     intermediate_record_name = ?, intermediate_record_id = ?, updated_at = ? 
 		 WHERE id = ? AND user_id = ?`,
-		originIP, originRecordName, originRecordID, cnameTarget,
+		originIP, originType, originRecordName, originRecordID, cnameTarget,
 		intermediateRecordName, intermediateRecordID, now,
 		configID, userID,
 	)

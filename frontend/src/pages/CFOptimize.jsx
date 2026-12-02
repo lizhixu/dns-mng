@@ -67,6 +67,7 @@ const CFOptimize = () => {
         zone_name: '',
         hostname: '',
         origin_ip: '',
+        origin_type: 'A',
         cname_target: '',
         intermediate_prefix: 'saas',
     });
@@ -129,6 +130,7 @@ const CFOptimize = () => {
                 zone_name: config.zone_name,
                 hostname: config.custom_hostname ? config.custom_hostname.split('.')[0] : '',
                 origin_ip: config.origin_ip,
+                origin_type: (config.origin_type || 'A').toUpperCase(),
                 cname_target: config.cname_target,
                 intermediate_prefix: extractBaseIntermediatePrefix(config.intermediate_record_name, config.zone_name, config.cname_target),
             });
@@ -141,6 +143,7 @@ const CFOptimize = () => {
                 zone_name: '',
                 hostname: '',
                 origin_ip: '',
+                origin_type: 'A',
                 cname_target: cnamePresets[0].value,
                 intermediate_prefix: 'saas',
             });
@@ -175,6 +178,7 @@ const CFOptimize = () => {
             if (editConfig) {
                 await api.cfOptimizeUpdate(editConfig.id, {
                     origin_ip: formData.origin_ip,
+                    origin_type: formData.origin_type,
                     cname_target: formData.cname_target || undefined,
                     intermediate_prefix: formData.intermediate_prefix || undefined,
                 });
@@ -186,6 +190,7 @@ const CFOptimize = () => {
                     zone_name: formData.zone_name,
                     hostname: formData.hostname,
                     origin_ip: formData.origin_ip,
+                    origin_type: formData.origin_type,
                     cname_target: formData.cname_target || undefined,
                     intermediate_prefix: formData.intermediate_prefix || undefined,
                 });
@@ -347,7 +352,7 @@ const CFOptimize = () => {
                                 </div>
                                 <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '0.25rem', marginBottom: '0.75rem' }}>
                                     <span>{t.cfOptimize.table.originDomain || '源站域名'}: <span className="font-mono">{config.origin_record_name}</span></span>
-                                    <span>{t.cfOptimize.table.originIP}: <span className="font-mono">{config.origin_ip}</span></span>
+                                    <span>{t.cfOptimize.table.originIP}: <span className="badge badge-neutral" style={{ fontSize: '10px', padding: '0 6px', marginRight: '4px' }}>{config.origin_type || 'A'}</span><span className="font-mono">{config.origin_ip}</span></span>
                                     <span>{t.cfOptimize.table.intermediateRecord}: <span className="font-mono">{config.intermediate_record_name}</span></span>
                                     <span>{t.cfOptimize.table.cnameTarget}: <span className="font-mono">{config.cname_target}</span></span>
                                 </div>
@@ -424,7 +429,10 @@ const CFOptimize = () => {
                                         </td>
                                         <td style={{ padding: '12px 16px', fontSize: '14px' }}>
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                                <div className="font-mono">{config.origin_ip}</div>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                    <span className="badge badge-neutral" style={{ fontSize: '10px', padding: '0 6px' }}>{config.origin_type || 'A'}</span>
+                                                    <span className="font-mono">{config.origin_ip}</span>
+                                                </div>
                                                 <div className="font-mono" style={{ fontSize: '11.5px', color: 'var(--text-tertiary)' }}>
                                                     {config.origin_record_name}
                                                 </div>
@@ -572,13 +580,34 @@ const CFOptimize = () => {
                         </span>
                     </div>
 
-                    {/* Origin IP */}
+                    {/* Origin Record Type */}
+                    <div className="form-group">
+                        <label className="form-label">{t.cfOptimize.form.originType}</label>
+                        <select
+                            className="form-input"
+                            value={formData.origin_type}
+                            onChange={e => setFormData(prev => ({ ...prev, origin_type: e.target.value, origin_ip: '' }))}
+                        >
+                            <option value="A">{t.cfOptimize.form.originTypeA}</option>
+                            <option value="AAAA">{t.cfOptimize.form.originTypeAAAA}</option>
+                            <option value="CNAME">{t.cfOptimize.form.originTypeCNAME}</option>
+                        </select>
+                        <span style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '0.25rem', display: 'block' }}>
+                            {t.cfOptimize.form.originTypeHint}
+                        </span>
+                    </div>
+
+                    {/* Origin Value */}
                     <div className="form-group">
                         <label className="form-label">{t.cfOptimize.form.originIP}</label>
                         <input
                             className="form-input"
                             type="text"
-                            placeholder={t.cfOptimize.form.originIPPlaceholder}
+                            placeholder={
+                                formData.origin_type === 'AAAA' ? t.cfOptimize.form.originIPPlaceholderIPv6
+                                    : formData.origin_type === 'CNAME' ? t.cfOptimize.form.originIPPlaceholderCNAME
+                                        : t.cfOptimize.form.originIPPlaceholder
+                            }
                             value={formData.origin_ip}
                             onChange={e => setFormData(prev => ({ ...prev, origin_ip: e.target.value }))}
                         />

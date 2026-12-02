@@ -78,6 +78,7 @@ type backupCFOptimizeConfig struct {
 	ZoneID                 string `json:"zone_id"`
 	ZoneName               string `json:"zone_name"`
 	OriginIP               string `json:"origin_ip"`
+	OriginType             string `json:"origin_type,omitempty"`
 	OriginRecordName       string `json:"origin_record_name"`
 	OriginRecordID         string `json:"origin_record_id,omitempty"`
 	CnameTarget            string `json:"cname_target"`
@@ -719,7 +720,7 @@ func (s *BackupService) getDNSHEAutoRenew(userID int64) (*backupDNSHEAutoRenew, 
 
 func (s *BackupService) listCFOptimizeConfigs(userID int64, accountKeyMap map[int64]string) ([]backupCFOptimizeConfig, error) {
 	rows, err := database.DB.Query(
-		`SELECT account_id, zone_id, zone_name, origin_ip, COALESCE(origin_record_name, ''), COALESCE(origin_record_id, ''), COALESCE(cname_target, ''), COALESCE(cname_record_name, ''), COALESCE(cname_record_id, ''),
+		`SELECT account_id, zone_id, zone_name, origin_ip, COALESCE(origin_type, 'A'), COALESCE(origin_record_name, ''), COALESCE(origin_record_id, ''), COALESCE(cname_target, ''), COALESCE(cname_record_name, ''), COALESCE(cname_record_id, ''),
 		 custom_hostname, COALESCE(custom_hostname_id, ''), COALESCE(status, ''), COALESCE(ssl_status, ''), COALESCE(intermediate_record_name, ''), COALESCE(intermediate_record_id, ''), COALESCE(validation_record_ids, '')
 		 FROM cf_optimize WHERE user_id = ? ORDER BY created_at ASC`,
 		userID,
@@ -733,7 +734,7 @@ func (s *BackupService) listCFOptimizeConfigs(userID int64, accountKeyMap map[in
 	for rows.Next() {
 		var accountID int64
 		var cfg backupCFOptimizeConfig
-		if err := rows.Scan(&accountID, &cfg.ZoneID, &cfg.ZoneName, &cfg.OriginIP, &cfg.OriginRecordName, &cfg.OriginRecordID, &cfg.CnameTarget, &cfg.CnameRecordName, &cfg.CnameRecordID, &cfg.CustomHostname, &cfg.CustomHostnameID, &cfg.Status, &cfg.SSLStatus, &cfg.IntermediateRecordName, &cfg.IntermediateRecordID, &cfg.ValidationRecordIDs); err != nil {
+		if err := rows.Scan(&accountID, &cfg.ZoneID, &cfg.ZoneName, &cfg.OriginIP, &cfg.OriginType, &cfg.OriginRecordName, &cfg.OriginRecordID, &cfg.CnameTarget, &cfg.CnameRecordName, &cfg.CnameRecordID, &cfg.CustomHostname, &cfg.CustomHostnameID, &cfg.Status, &cfg.SSLStatus, &cfg.IntermediateRecordName, &cfg.IntermediateRecordID, &cfg.ValidationRecordIDs); err != nil {
 			return nil, err
 		}
 		cfg.AccountKey = accountKeyMap[accountID]
@@ -876,17 +877,17 @@ func (s *BackupService) importCFOptimizeConfig(tx *sql.Tx, userID, accountID int
 	now := time.Now()
 	if err == sql.ErrNoRows {
 		_, err = tx.Exec(
-			`INSERT INTO cf_optimize (user_id, account_id, zone_id, zone_name, origin_ip, origin_record_name, origin_record_id, cname_target, cname_record_name, cname_record_id,
+			`INSERT INTO cf_optimize (user_id, account_id, zone_id, zone_name, origin_ip, origin_type, origin_record_name, origin_record_id, cname_target, cname_record_name, cname_record_id,
 			 custom_hostname, custom_hostname_id, status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			userID, accountID, cfg.ZoneID, cfg.ZoneName, cfg.OriginIP, cfg.OriginRecordName, cfg.OriginRecordID, cfg.CnameTarget, cfg.CnameRecordName, cfg.CnameRecordID,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			userID, accountID, cfg.ZoneID, cfg.ZoneName, cfg.OriginIP, defaultString(strings.ToUpper(strings.TrimSpace(cfg.OriginType)), "A"), cfg.OriginRecordName, cfg.OriginRecordID, cfg.CnameTarget, cfg.CnameRecordName, cfg.CnameRecordID,
 			cfg.CustomHostname, cfg.CustomHostnameID, defaultString(cfg.Status, "pending"), defaultString(cfg.SSLStatus, "pending"), cfg.IntermediateRecordName, cfg.IntermediateRecordID, cfg.ValidationRecordIDs, now, now,
 		)
 	} else if err == nil {
 		_, err = tx.Exec(
-			`UPDATE cf_optimize SET zone_id=?, zone_name=?, origin_ip=?, origin_record_name=?, origin_record_id=?, cname_target=?, cname_record_name=?, cname_record_id=?,
+			`UPDATE cf_optimize SET zone_id=?, zone_name=?, origin_ip=?, origin_type=?, origin_record_name=?, origin_record_id=?, cname_target=?, cname_record_name=?, cname_record_id=?,
 			 custom_hostname_id=?, status=?, ssl_status=?, intermediate_record_name=?, intermediate_record_id=?, validation_record_ids=?, updated_at=? WHERE id=?`,
-			cfg.ZoneID, cfg.ZoneName, cfg.OriginIP, cfg.OriginRecordName, cfg.OriginRecordID, cfg.CnameTarget, cfg.CnameRecordName, cfg.CnameRecordID,
+			cfg.ZoneID, cfg.ZoneName, cfg.OriginIP, defaultString(strings.ToUpper(strings.TrimSpace(cfg.OriginType)), "A"), cfg.OriginRecordName, cfg.OriginRecordID, cfg.CnameTarget, cfg.CnameRecordName, cfg.CnameRecordID,
 			cfg.CustomHostnameID, defaultString(cfg.Status, "pending"), defaultString(cfg.SSLStatus, "pending"), cfg.IntermediateRecordName, cfg.IntermediateRecordID, cfg.ValidationRecordIDs, now, id,
 		)
 	}

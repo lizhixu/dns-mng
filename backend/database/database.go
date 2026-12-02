@@ -276,6 +276,7 @@ func createTables() {
 			zone_id TEXT NOT NULL,
 			zone_name TEXT NOT NULL,
 			origin_ip TEXT NOT NULL,
+			origin_type TEXT NOT NULL DEFAULT 'A',
 			origin_record_name TEXT NOT NULL DEFAULT 'origin',
 			origin_record_id TEXT DEFAULT '',
 			cname_target TEXT NOT NULL DEFAULT 'cloudflare.468123.xyz',
@@ -294,6 +295,8 @@ func createTables() {
 		`ALTER TABLE cf_optimize ADD COLUMN intermediate_record_name TEXT DEFAULT ''`,
 		`ALTER TABLE cf_optimize ADD COLUMN intermediate_record_id TEXT DEFAULT ''`,
 		`ALTER TABLE cf_optimize ADD COLUMN validation_record_ids TEXT DEFAULT ''`,
+		// Origin record type: A (IPv4, default) / AAAA (IPv6) / CNAME (回源到域名).
+		`ALTER TABLE cf_optimize ADD COLUMN origin_type TEXT NOT NULL DEFAULT 'A'`,
 
 		// Configurable suffixes for free-subdomain providers (DNSHE, IPv64).
 		// Per-user list; supports_cloudflare controls whether domains under the

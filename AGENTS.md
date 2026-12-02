@@ -283,11 +283,18 @@ Token 管理：
 
 会创建/更新：
 
-- origin A 记录。
+- origin 回源记录，类型由 `origin_type` 决定：`A`（IPv4，默认）/ `AAAA`（IPv6）/ `CNAME`（回源到另一个域名），一律 `proxied=true`；`origin_ip` 字段复用为回源值（IP 或域名）。
 - intermediate CNAME。
 - 业务 CNAME。
 - custom hostname。
 - 可能的验证记录。
+
+源站类型约束：
+
+- `A` / `AAAA` 会按地址族校验，填错族（如 A 里填 IPv6）直接拒绝。
+- `CNAME` 必须是合法域名，且不能等于 zone 顶点、`origin-*` 记录名或业务主机名，避免自环。
+- 编辑时改类型视为“旧记录不可复用”：Cloudflare 记录类型不可变更，会先清 fallback origin、删旧记录再按新类型重建；改值时走原地 update。
+- 旧库通过 `ALTER TABLE cf_optimize ADD COLUMN origin_type` 迁移，历史记录默认按 `A` 处理；备份导入时缺失该字段也回落为 `A`。
 
 维护注意：部分失败时有回滚新建记录逻辑；修改此模块时要格外注意清理/回滚路径。
 
