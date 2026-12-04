@@ -177,7 +177,6 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 		cnameTarget = "cloudflare.468123.xyz"
 	}
 
-	cleanHost := cleanSubdomain(hostname, zoneName)
 	cleanIntermediate := cleanSubdomain(intermediatePrefix, zoneName)
 	cleanIntermediate = extractBaseIntermediatePrefix(cleanIntermediate, getCNAMESegment(cnameTarget))
 
@@ -188,22 +187,58 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 	}
 	zoneID := zone.ID
 
+	// 2b. Resolve external attachment: the business hostname may belong to a
+	// zone on another provider account.
+	var attach *attachZone
+	var attachRecords []models.Record
+	if req.AttachAccountID > 0 && strings.TrimSpace(req.AttachDomainID) != "" {
+		candidate, err := s.loadAttachZone(userID, req.AttachAccountID, req.AttachDomainID, req.AttachDomainName)
+		if err != nil {
+			return nil, err
+		}
+		// Same account + same zone means the default in-zone mode.
+		if candidate.account.ID == accountID && candidate.zoneName == strings.ToLower(zoneName) {
+			attach = nil
+		} else {
+			attach = candidate
+		}
+	}
+
+	attachAccountID := int64(0)
+	attachDomainID := ""
+	attachDomainName := ""
+	if attach != nil {
+		attachAccountID = attach.account.ID
+		attachDomainID = attach.domainID
+		attachDomainName = attach.zoneName
+	}
+
 	// 3. Build record names
+	var customHostname, cnameRecordName, cleanHost string
+	if attach != nil {
+		customHostname, err = normalizeAttachHostname(hostname, attach.zoneName)
+		if err != nil {
+			return nil, err
+		}
+		cnameRecordName = customHostname
+		cleanHost = sanitizeRecordLabel(customHostname)
+	} else {
+		cleanHost = cleanSubdomain(hostname, zoneName)
+		if cleanHost == "" {
+			cnameRecordName = zoneName
+		} else {
+			cnameRecordName = fmt.Sprintf("%s.%s", cleanHost, zoneName)
+		}
+		customHostname = cnameRecordName
+	}
+
 	originRecordName := "origin." + zoneName
 	if cleanHost != "" {
 		originRecordName = fmt.Sprintf("origin-%s.%s", cleanHost, zoneName)
 	}
 	intermediateRecordName := fmt.Sprintf("%s.%s", cleanIntermediate, zoneName)
 
-	var cnameRecordName string
-	if cleanHost == "" {
-		cnameRecordName = zoneName
-	} else {
-		cnameRecordName = fmt.Sprintf("%s.%s", cleanHost, zoneName)
-	}
-	customHostname := cnameRecordName
-
-	originIP, err = normalizeOriginValue(originType, originIP, zoneName, originRecordName, cnameRecordName)
+	originIP, err = normalizeOriginValue(originType, originIP, zoneName, originRecordName, customHostname)
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +247,13 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 	records, err := s.client.ListRecords(ctx, apiToken, zoneID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list DNS records: %w", err)
+	}
+
+	if attach != nil {
+		attachRecords, err = attach.provider.ListRecords(ctx, attach.account.APIKey, attach.domainID)
+		if err != nil {
+			return nil, fmt.Errorf("读取外部域名 %s 的解析记录失败: %w", attach.zoneName, err)
+		}
 	}
 
 	// 4. Create/Update origin record (proxied), type A / AAAA / CNAME
@@ -271,37 +313,54 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 		createdIntermediateID = newRec.ID
 	}
 
-	// 6. Create/Update business CNAME record pointing to intermediate domain
+	// 6. Create/Update business record pointing to the intermediate domain
 	var cnameRecordID string
 	var createdCnameID string
-	existingCname := findRecord(records, cnameRecordName, "CNAME")
-	if existingCname != nil {
-		log.Printf("[CF Optimize] Updating existing business CNAME record: %s -> %s", cnameRecordName, intermediateRecordName)
-		updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingCname.ID, "CNAME", cnameRecordName, intermediateRecordName, 1, false)
-		if err != nil {
-			if createdOriginID != "" {
-				_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdOriginID)
-			}
-			if createdIntermediateID != "" {
-				_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdIntermediateID)
-			}
-			return nil, fmt.Errorf("failed to update business CNAME record: %w", err)
+	var createdAttachIDs []string
+	rollbackOriginAndIntermediate := func() {
+		if createdOriginID != "" {
+			_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdOriginID)
 		}
-		cnameRecordID = updated.ID
+		if createdIntermediateID != "" {
+			_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdIntermediateID)
+		}
+		if attach != nil {
+			attach.deleteRecords(ctx, createdAttachIDs)
+		}
+	}
+
+	if attach != nil {
+		log.Printf("[CF Optimize] Writing external business CNAME: %s -> %s (account %s, zone %s)",
+			customHostname, intermediateRecordName, attach.account.Name, attach.zoneName)
+		id, created, err := attach.ensureRecord(ctx, &attachRecords, customHostname, "CNAME", intermediateRecordName)
+		if err != nil {
+			rollbackOriginAndIntermediate()
+			return nil, err
+		}
+		cnameRecordID = id
+		if created {
+			createdAttachIDs = append(createdAttachIDs, id)
+		}
 	} else {
-		log.Printf("[CF Optimize] Creating business CNAME record: %s -> %s", cnameRecordName, intermediateRecordName)
-		newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, "CNAME", cnameRecordName, intermediateRecordName, 1, false)
-		if err != nil {
-			if createdOriginID != "" {
-				_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdOriginID)
+		existingCname := findRecord(records, cnameRecordName, "CNAME")
+		if existingCname != nil {
+			log.Printf("[CF Optimize] Updating existing business CNAME record: %s -> %s", cnameRecordName, intermediateRecordName)
+			updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingCname.ID, "CNAME", cnameRecordName, intermediateRecordName, 1, false)
+			if err != nil {
+				rollbackOriginAndIntermediate()
+				return nil, fmt.Errorf("failed to update business CNAME record: %w", err)
 			}
-			if createdIntermediateID != "" {
-				_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdIntermediateID)
+			cnameRecordID = updated.ID
+		} else {
+			log.Printf("[CF Optimize] Creating business CNAME record: %s -> %s", cnameRecordName, intermediateRecordName)
+			newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, "CNAME", cnameRecordName, intermediateRecordName, 1, false)
+			if err != nil {
+				rollbackOriginAndIntermediate()
+				return nil, fmt.Errorf("failed to create business CNAME record: %w", err)
 			}
-			return nil, fmt.Errorf("failed to create business CNAME record: %w", err)
+			cnameRecordID = newRec.ID
+			createdCnameID = newRec.ID
 		}
-		cnameRecordID = newRec.ID
-		createdCnameID = newRec.ID
 	}
 
 	// 7. Create custom hostname
@@ -309,12 +368,7 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 	ch, err := s.client.CreateCustomHostname(ctx, apiToken, zoneID, customHostname, originRecordName)
 	if err != nil {
 		// Rollback newly created records
-		if createdOriginID != "" {
-			_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdOriginID)
-		}
-		if createdIntermediateID != "" {
-			_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdIntermediateID)
-		}
+		rollbackOriginAndIntermediate()
 		if createdCnameID != "" {
 			_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdCnameID)
 		}
@@ -331,70 +385,80 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 		sslStatus = ch.SSL.Status
 	}
 
-	// 8. Auto-create validation records on the same Cloudflare zone
+	// 8. Auto-create validation records. Records that belong to the external
+	// zone are written through the attached provider, everything else stays in
+	// the Cloudflare zone.
 	var validationRecordIDs []string
+	var attachValidationIDs []string
+
+	writeValidationRecord := func(name, value, recType string) {
+		name = strings.TrimSuffix(strings.TrimSpace(name), ".")
+		value = strings.TrimSpace(value)
+		if name == "" || value == "" {
+			return
+		}
+
+		belongsToAttach := attach != nil &&
+			(name == attach.zoneName || strings.HasSuffix(strings.ToLower(name), "."+attach.zoneName))
+		if belongsToAttach {
+			log.Printf("[CF Optimize] Writing external validation %s: %s", recType, name)
+			id, created, err := attach.ensureRecord(ctx, &attachRecords, name, recType, value)
+			if err != nil {
+				log.Printf("[CF Optimize] Failed to write external validation record %s: %v", name, err)
+				return
+			}
+			attachValidationIDs = append(attachValidationIDs, id)
+			if created {
+				createdAttachIDs = append(createdAttachIDs, id)
+			}
+			return
+		}
+
+		existingRec := findRecord(records, name, recType)
+		var recID string
+		if existingRec != nil {
+			log.Printf("[CF Optimize] Updating existing %s record: %s", recType, name)
+			updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingRec.ID, recType, name, value, 1, false)
+			if err == nil {
+				recID = updated.ID
+			}
+		} else {
+			log.Printf("[CF Optimize] Creating %s record: %s", recType, name)
+			newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, recType, name, value, 1, false)
+			if err == nil {
+				recID = newRec.ID
+			}
+		}
+		if recID != "" {
+			validationRecordIDs = append(validationRecordIDs, recID)
+		}
+	}
 
 	// Ownership validation record (TXT or CNAME)
 	if ch.OwnershipVerification != nil && ch.OwnershipVerification.Status != "active" && ch.OwnershipVerification.Status != "verified" {
-		txtName := ch.OwnershipVerification.Name
-		txtValue := ch.OwnershipVerification.Value
-		if txtName != "" && txtValue != "" {
-			recType := "TXT"
-			if strings.ToLower(ch.OwnershipVerification.Type) == "cname" {
-				recType = "CNAME"
-			}
-			existingRec := findRecord(records, txtName, recType)
-			var recID string
-			if existingRec != nil {
-				log.Printf("[CF Optimize] Updating existing ownership %s: %s", recType, txtName)
-				updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingRec.ID, recType, txtName, txtValue, 1, false)
-				if err == nil {
-					recID = updated.ID
-				}
-			} else {
-				log.Printf("[CF Optimize] Creating ownership %s: %s", recType, txtName)
-				newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, recType, txtName, txtValue, 1, false)
-				if err == nil {
-					recID = newRec.ID
-				}
-			}
-			if recID != "" {
-				validationRecordIDs = append(validationRecordIDs, recID)
-			}
+		recType := "TXT"
+		if strings.ToLower(ch.OwnershipVerification.Type) == "cname" {
+			recType = "CNAME"
 		}
+		writeValidationRecord(ch.OwnershipVerification.Name, ch.OwnershipVerification.Value, recType)
 	}
 
 	// SSL Validation records (e.g. DCV delegation CNAME or TXT)
 	if ch.SSL != nil && len(ch.SSL.ValidationRecords) > 0 {
 		for _, v := range ch.SSL.ValidationRecords {
-			if v.Status != "active" && v.Status != "verified" && v.TxtName != "" && v.TxtValue != "" {
-				recType := "TXT"
-				if strings.Contains(v.TxtValue, "dcv.cloudflare.com") {
-					recType = "CNAME"
-				}
-				existingRec := findRecord(records, v.TxtName, recType)
-				var recID string
-				if existingRec != nil {
-					log.Printf("[CF Optimize] Updating existing SSL verification %s: %s", recType, v.TxtName)
-					updated, err := s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, existingRec.ID, recType, v.TxtName, v.TxtValue, 1, false)
-					if err == nil {
-						recID = updated.ID
-					}
-				} else {
-					log.Printf("[CF Optimize] Creating SSL verification %s: %s", recType, v.TxtName)
-					newRec, err := s.client.CreateRecordWithProxied(ctx, apiToken, zoneID, recType, v.TxtName, v.TxtValue, 1, false)
-					if err == nil {
-						recID = newRec.ID
-					}
-				}
-				if recID != "" {
-					validationRecordIDs = append(validationRecordIDs, recID)
-				}
+			if v.Status == "active" || v.Status == "verified" {
+				continue
 			}
+			recType := "TXT"
+			if strings.Contains(v.TxtValue, "dcv.cloudflare.com") {
+				recType = "CNAME"
+			}
+			writeValidationRecord(v.TxtName, v.TxtValue, recType)
 		}
 	}
 
 	validationRecordIDsJoined := strings.Join(validationRecordIDs, ",")
+	attachValidationIDsJoined := strings.Join(attachValidationIDs, ",")
 
 	// 9. Save to database
 	now := time.Now()
@@ -402,12 +466,14 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 		`INSERT INTO cf_optimize
 			(user_id, account_id, zone_id, zone_name, origin_ip, origin_type, origin_record_name, origin_record_id,
 			 cname_target, cname_record_name, cname_record_id, custom_hostname, custom_hostname_id,
-			 status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
-			 created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
+			attach_account_id, attach_domain_id, attach_domain_name, attach_validation_record_ids,
+			created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		userID, accountID, zoneID, zoneName, originIP, originType, originRecordName, originRecordID,
 		cnameTarget, cnameRecordName, cnameRecordID, customHostname, customHostnameID,
 		status, sslStatus, intermediateRecordName, intermediateRecordID, validationRecordIDsJoined,
+		attachAccountID, attachDomainID, attachDomainName, attachValidationIDsJoined,
 		now, now,
 	)
 	if err != nil {
@@ -425,6 +491,9 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 		if createdCnameID != "" {
 			_ = s.client.DeleteRecord(ctx, apiToken, zoneID, createdCnameID)
 		}
+		if attach != nil {
+			attach.deleteRecords(ctx, createdAttachIDs)
+		}
 		// Delete custom hostname
 		_ = s.client.DeleteCustomHostname(ctx, apiToken, zoneID, customHostnameID)
 
@@ -433,27 +502,31 @@ func (s *CFOptimizeService) Create(ctx context.Context, userID int64, accountID 
 
 	id, _ := result.LastInsertId()
 	return &models.CFOptimize{
-		ID:                     id,
-		UserID:                 userID,
-		AccountID:              accountID,
-		ZoneID:                 zoneID,
-		ZoneName:               zoneName,
-		OriginIP:               originIP,
-		OriginType:             originType,
-		OriginRecordName:       originRecordName,
-		OriginRecordID:         originRecordID,
-		CnameTarget:            cnameTarget,
-		CnameRecordName:        cnameRecordName,
-		CnameRecordID:          cnameRecordID,
-		CustomHostname:         customHostname,
-		CustomHostnameID:       customHostnameID,
-		Status:                 status,
-		SSLStatus:              sslStatus,
-		IntermediateRecordName: intermediateRecordName,
-		IntermediateRecordID:   intermediateRecordID,
-		ValidationRecordIDs:    validationRecordIDsJoined,
-		CreatedAt:              now,
-		UpdatedAt:              now,
+		ID:                        id,
+		UserID:                    userID,
+		AccountID:                 accountID,
+		ZoneID:                    zoneID,
+		ZoneName:                  zoneName,
+		OriginIP:                  originIP,
+		OriginType:                originType,
+		OriginRecordName:          originRecordName,
+		OriginRecordID:            originRecordID,
+		CnameTarget:               cnameTarget,
+		CnameRecordName:           cnameRecordName,
+		CnameRecordID:             cnameRecordID,
+		CustomHostname:            customHostname,
+		CustomHostnameID:          customHostnameID,
+		Status:                    status,
+		SSLStatus:                 sslStatus,
+		IntermediateRecordName:    intermediateRecordName,
+		IntermediateRecordID:      intermediateRecordID,
+		ValidationRecordIDs:       validationRecordIDsJoined,
+		AttachAccountID:           attachAccountID,
+		AttachDomainID:            attachDomainID,
+		AttachDomainName:          attachDomainName,
+		AttachValidationRecordIDs: attachValidationIDsJoined,
+		CreatedAt:                 now,
+		UpdatedAt:                 now,
 	}, nil
 }
 
@@ -463,6 +536,7 @@ func (s *CFOptimizeService) List(userID int64) ([]models.CFOptimize, error) {
 		`SELECT id, user_id, account_id, zone_id, zone_name, origin_ip, COALESCE(origin_type, 'A'), origin_record_name, origin_record_id,
 		        cname_target, cname_record_name, cname_record_id, custom_hostname, custom_hostname_id,
 		        status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
+		        attach_account_id, attach_domain_id, attach_domain_name, attach_validation_record_ids,
 		        created_at, updated_at
 		 FROM cf_optimize WHERE user_id = ? ORDER BY created_at DESC`, userID,
 	)
@@ -479,6 +553,7 @@ func (s *CFOptimizeService) List(userID int64) ([]models.CFOptimize, error) {
 			&c.OriginRecordName, &c.OriginRecordID, &c.CnameTarget, &c.CnameRecordName,
 			&c.CnameRecordID, &c.CustomHostname, &c.CustomHostnameID,
 			&c.Status, &c.SSLStatus, &c.IntermediateRecordName, &c.IntermediateRecordID, &c.ValidationRecordIDs,
+			&c.AttachAccountID, &c.AttachDomainID, &c.AttachDomainName, &c.AttachValidationRecordIDs,
 			&c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -553,12 +628,30 @@ func (s *CFOptimizeService) Delete(ctx context.Context, userID, configID int64, 
 		if err == nil {
 			apiToken := account.APIKey
 
-			// 1. Delete business CNAME record
-			if config.CnameRecordID != "" {
-				_ = s.client.DeleteRecord(ctx, apiToken, config.ZoneID, config.CnameRecordID)
+			// External attachments are cleaned up first: they may live on another provider.
+			var attach *attachZone
+			if config.IsExternal() {
+				z, err := s.loadAttachZone(userID, config.AttachAccountID, config.AttachDomainID, config.AttachDomainName)
+				if err != nil {
+					log.Printf("[CF Optimize] Skipping external cleanup (%s): %v", config.AttachDomainName, err)
+				} else {
+					attach = z
+				}
 			}
 
-			// 2. Delete auto-created validation records
+			// 1. Delete business CNAME record
+			if config.CnameRecordID != "" {
+				if attach != nil {
+					attach.deleteRecords(ctx, []string{config.CnameRecordID})
+				} else {
+					_ = s.client.DeleteRecord(ctx, apiToken, config.ZoneID, config.CnameRecordID)
+				}
+			}
+
+			// 2. Delete auto-created validation records (both zones)
+			if attach != nil && config.AttachValidationRecordIDs != "" {
+				attach.deleteRecords(ctx, strings.Split(config.AttachValidationRecordIDs, ","))
+			}
 			if config.ValidationRecordIDs != "" {
 				vIDs := strings.Split(config.ValidationRecordIDs, ",")
 				for _, rID := range vIDs {
@@ -623,6 +716,7 @@ func (s *CFOptimizeService) get(userID, configID int64) (*models.CFOptimize, err
 		`SELECT id, user_id, account_id, zone_id, zone_name, origin_ip, COALESCE(origin_type, 'A'), origin_record_name, origin_record_id,
 		        cname_target, cname_record_name, cname_record_id, custom_hostname, custom_hostname_id,
 		        status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
+		        attach_account_id, attach_domain_id, attach_domain_name, attach_validation_record_ids,
 		        created_at, updated_at
 		 FROM cf_optimize WHERE id = ? AND user_id = ?`, configID, userID,
 	).Scan(
@@ -630,6 +724,7 @@ func (s *CFOptimizeService) get(userID, configID int64) (*models.CFOptimize, err
 		&c.OriginRecordName, &c.OriginRecordID, &c.CnameTarget, &c.CnameRecordName,
 		&c.CnameRecordID, &c.CustomHostname, &c.CustomHostnameID,
 		&c.Status, &c.SSLStatus, &c.IntermediateRecordName, &c.IntermediateRecordID, &c.ValidationRecordIDs,
+		&c.AttachAccountID, &c.AttachDomainID, &c.AttachDomainName, &c.AttachValidationRecordIDs,
 		&c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
@@ -688,7 +783,14 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 	intermediatePrefix := strings.TrimSpace(req.IntermediatePrefix)
 
 	cleanIntermediate := cleanSubdomain(intermediatePrefix, zoneName)
-	cleanHost := cleanSubdomain(config.CustomHostname, zoneName)
+	var cleanHost string
+	if config.IsExternal() {
+		// The external hostname lives outside the SaaS zone, so derive a stable
+		// label instead of stripping a suffix that is not there.
+		cleanHost = sanitizeRecordLabel(config.CustomHostname)
+	} else {
+		cleanHost = cleanSubdomain(config.CustomHostname, zoneName)
+	}
 	originRecordName := "origin." + zoneName
 	if cleanHost != "" {
 		originRecordName = fmt.Sprintf("origin-%s.%s", cleanHost, zoneName)
@@ -824,9 +926,23 @@ func (s *CFOptimizeService) Update(ctx context.Context, userID, configID int64, 
 	cnameRecordID := config.CnameRecordID
 	if intermediateChanged && cnameRecordID != "" {
 		log.Printf("[CF Optimize] Intermediate prefix changed. Updating business CNAME to point to: %s", intermediateRecordName)
-		_, err = s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, cnameRecordID, "CNAME", config.CnameRecordName, intermediateRecordName, 1, false)
-		if err != nil {
-			return nil, fmt.Errorf("failed to update business CNAME record: %w", err)
+		if config.IsExternal() {
+			attach, err := s.loadAttachZone(userID, config.AttachAccountID, config.AttachDomainID, config.AttachDomainName)
+			if err != nil {
+				return nil, err
+			}
+			attachRecords, err := attach.provider.ListRecords(ctx, attach.account.APIKey, attach.domainID)
+			if err != nil {
+				return nil, fmt.Errorf("读取外部域名 %s 的解析记录失败: %w", attach.zoneName, err)
+			}
+			if _, _, err := attach.ensureRecord(ctx, &attachRecords, config.CnameRecordName, "CNAME", intermediateRecordName); err != nil {
+				return nil, fmt.Errorf("failed to update external business CNAME record: %w", err)
+			}
+		} else {
+			_, err = s.client.UpdateRecordWithProxied(ctx, apiToken, zoneID, cnameRecordID, "CNAME", config.CnameRecordName, intermediateRecordName, 1, false)
+			if err != nil {
+				return nil, fmt.Errorf("failed to update business CNAME record: %w", err)
+			}
 		}
 	}
 

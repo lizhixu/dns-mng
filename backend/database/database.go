@@ -286,6 +286,10 @@ func createTables() {
 			custom_hostname_id TEXT DEFAULT '',
 			status TEXT NOT NULL DEFAULT 'pending',
 			ssl_status TEXT NOT NULL DEFAULT 'pending',
+			attach_account_id INTEGER NOT NULL DEFAULT 0,
+			attach_domain_id TEXT NOT NULL DEFAULT '',
+			attach_domain_name TEXT NOT NULL DEFAULT '',
+			attach_validation_record_ids TEXT NOT NULL DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -297,6 +301,11 @@ func createTables() {
 		`ALTER TABLE cf_optimize ADD COLUMN validation_record_ids TEXT DEFAULT ''`,
 		// Origin record type: A (IPv4, default) / AAAA (IPv6) / CNAME (回源到域名).
 		`ALTER TABLE cf_optimize ADD COLUMN origin_type TEXT NOT NULL DEFAULT 'A'`,
+		// External attachment: business hostname served by another provider account.
+		`ALTER TABLE cf_optimize ADD COLUMN attach_account_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE cf_optimize ADD COLUMN attach_domain_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE cf_optimize ADD COLUMN attach_domain_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE cf_optimize ADD COLUMN attach_validation_record_ids TEXT NOT NULL DEFAULT ''`,
 
 		// Configurable suffixes for free-subdomain providers (DNSHE, IPv64).
 		// Per-user list; supports_cloudflare controls whether domains under the

@@ -298,6 +298,20 @@ Token 管理：
 
 维护注意：部分失败时有回滚新建记录逻辑；修改此模块时要格外注意清理/回滚路径。
 
+接入方式（两种，互斥）：
+
+1. 同 zone 模式（默认）：业务主机名是所选 Cloudflare zone 的子域，业务 CNAME 与验证记录都通过 Cloudflare API 写入该 zone。
+2. 外部域名模式：业务主机名属于**另一个供应商账号**下的域名（如 DNSPod、阿里云，也可以是同一 CF 账号的另一 zone）。此时：
+   - 源站 `origin-*` 记录、fallback origin、intermediate CNAME、custom hostname 仍建在所选 Cloudflare zone 内（回源与证书由该 zone 承载）。
+   - 业务 CNAME（指向 intermediate 记录）与归属/DCV 验证记录由 `backend/service/cf_optimize_attach.go` 通过 `provider.DNSProvider` 写入外部账号，记录名按 `relativeNodeName` 转成相对名（根记录用 `@`）。
+   - 数据落在 `cf_optimize` 的 `attach_account_id` / `attach_domain_id` / `attach_domain_name` / `attach_validation_record_ids`，`cname_record_id` 存外部记录 ID。
+   - 外部 `origin-*` 记录名使用 `sanitizeRecordLabel(主机名)` 派生前缀，避免与同 zone 模式冲突；外部主机名不在 SaaS zone 内，不能再走 `cleanSubdomain` 剥后缀，否则编辑时会误判记录名变化并反复重建。
+   - 同名但类型不同的既有记录会直接报错，提示用户手动清理（CNAME 与 A/AAAA/TXT 互斥）；同名同类型则原地更新并复用记录 ID。
+   - 删除配置时先按 attach 账号清理外部业务记录与验证记录，再清理 CF 侧 custom hostname / 中间记录 / 源站记录；attach 账号已不存在时跳过外部清理并记录日志。
+   - 备份用 `attach_account_key`（provider::name）映射账号，导入时若映射不到账号则降级为同 zone 形态并清空外部字段与 `cname_record_id`，避免留下悬空引用。
+
+自动路径复用约定：外部模式只在创建/编辑（中间记录名变化时）写外部记录，刷新状态只查 Cloudflare custom hostname，不触碰第三方 DNS。
+
 ### DNSHE 管理与自动续期
 
 页面：`/dnshe`

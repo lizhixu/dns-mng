@@ -57,7 +57,13 @@ const CFOptimize = () => {
 
     // Accounts & domains state
     const [cfAccounts, setCfAccounts] = useState([]);
+    const [allAccounts, setAllAccounts] = useState([]);
     const [allDomains, setAllDomains] = useState([]);
+
+    // External attachment state
+    const [attachMode, setAttachMode] = useState('inzone');
+    const [attachDomains, setAttachDomains] = useState([]);
+    const [attachLoading, setAttachLoading] = useState(false);
 
     // Modal state
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -70,6 +76,9 @@ const CFOptimize = () => {
         origin_type: 'A',
         cname_target: '',
         intermediate_prefix: 'saas',
+        attach_account_id: '',
+        attach_domain_id: '',
+        attach_domain_name: '',
     });
     const [formError, setFormError] = useState('');
     const [submitting, setSubmitting] = useState(false);
@@ -107,6 +116,7 @@ const CFOptimize = () => {
             setConfigs(configsData);
             const cfOnly = accountsData.filter(a => a.provider_type === 'cloudflare');
             setCfAccounts(cfOnly);
+            setAllAccounts(accountsData);
             setAllDomains(Array.isArray(domainsRes) ? domainsRes : (domainsRes.domains || []));
             setError('');
         } catch (err) {
@@ -122,18 +132,48 @@ const CFOptimize = () => {
         loadData();
     }, [loadData]);
 
+    // Load the domain list of the selected external account on demand.
+    useEffect(() => {
+        if (attachMode !== 'external' || !formData.attach_account_id) {
+            setAttachDomains([]);
+            return;
+        }
+        let cancelled = false;
+        setAttachLoading(true);
+        api.getDomains(Number(formData.attach_account_id))
+            .then(res => {
+                if (cancelled) return;
+                setAttachDomains(Array.isArray(res) ? res : (res.domains || []));
+            })
+            .catch(err => {
+                if (cancelled) return;
+                setAttachDomains([]);
+                setFormError(err.message);
+            })
+            .finally(() => {
+                if (!cancelled) setAttachLoading(false);
+            });
+        return () => { cancelled = true; };
+    }, [attachMode, formData.attach_account_id]);
+
     const openModal = (config = null) => {
         if (config && config.id) {
             setEditConfig(config);
             setFormData({
                 account_id: String(config.account_id),
                 zone_name: config.zone_name,
-                hostname: config.custom_hostname ? config.custom_hostname.split('.')[0] : '',
+                hostname: config.attach_account_id
+                    ? config.custom_hostname
+                    : (config.custom_hostname ? config.custom_hostname.split('.')[0] : ''),
                 origin_ip: config.origin_ip,
                 origin_type: (config.origin_type || 'A').toUpperCase(),
                 cname_target: config.cname_target,
                 intermediate_prefix: extractBaseIntermediatePrefix(config.intermediate_record_name, config.zone_name, config.cname_target),
+                attach_account_id: config.attach_account_id ? String(config.attach_account_id) : '',
+                attach_domain_id: config.attach_domain_id || '',
+                attach_domain_name: config.attach_domain_name || '',
             });
+            setAttachMode(config.attach_account_id ? 'external' : 'inzone');
             const isPreset = cnamePresets.some(p => p.value === config.cname_target);
             setCnameMode(isPreset ? 'preset' : 'custom');
         } else {
@@ -146,8 +186,12 @@ const CFOptimize = () => {
                 origin_type: 'A',
                 cname_target: cnamePresets[0].value,
                 intermediate_prefix: 'saas',
+                attach_account_id: '',
+                attach_domain_id: '',
+                attach_domain_name: '',
             });
             setCnameMode('preset');
+            setAttachMode('inzone');
         }
         setFormError('');
         setIsModalOpen(true);
@@ -161,14 +205,19 @@ const CFOptimize = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        const isExternal = attachMode === 'external';
         if (editConfig) {
             if (!formData.origin_ip) {
                 setFormError(t.common.error);
                 return;
             }
         } else {
-            if (!formData.account_id || !formData.zone_name || !formData.hostname || !formData.origin_ip) {
+            if (!formData.account_id || !formData.zone_name || !formData.origin_ip || (!isExternal && !formData.hostname)) {
                 setFormError(t.common.error);
+                return;
+            }
+            if (isExternal && (!formData.attach_account_id || !formData.attach_domain_id)) {
+                setFormError(t.cfOptimize.form.attachRequired);
                 return;
             }
         }
@@ -188,11 +237,14 @@ const CFOptimize = () => {
                 await api.cfOptimizeCreate({
                     account_id: Number(formData.account_id),
                     zone_name: formData.zone_name,
-                    hostname: formData.hostname,
+                    hostname: formData.hostname || '@',
                     origin_ip: formData.origin_ip,
                     origin_type: formData.origin_type,
                     cname_target: formData.cname_target || undefined,
                     intermediate_prefix: formData.intermediate_prefix || undefined,
+                    attach_account_id: isExternal ? Number(formData.attach_account_id) : undefined,
+                    attach_domain_id: isExternal ? formData.attach_domain_id : undefined,
+                    attach_domain_name: isExternal ? formData.attach_domain_name : undefined,
                 });
                 closeModal();
                 setSuccess(t.cfOptimize.messages.createSuccess);
@@ -351,6 +403,9 @@ const CFOptimize = () => {
                                     </div>
                                 </div>
                                 <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '0.25rem', marginBottom: '0.75rem' }}>
+                                    {config.attach_domain_name && (
+                                        <span>{t.cfOptimize.table.attachVia}: <span className="font-mono">{config.attach_domain_name}</span></span>
+                                    )}
                                     <span>{t.cfOptimize.table.originDomain || '源站域名'}: <span className="font-mono">{config.origin_record_name}</span></span>
                                     <span>{t.cfOptimize.table.originIP}: <span className="badge badge-neutral" style={{ fontSize: '10px', padding: '0 6px', marginRight: '4px' }}>{config.origin_type || 'A'}</span><span className="font-mono">{config.origin_ip}</span></span>
                                     <span>{t.cfOptimize.table.intermediateRecord}: <span className="font-mono">{config.intermediate_record_name}</span></span>
@@ -409,9 +464,16 @@ const CFOptimize = () => {
                                 return (
                                     <tr key={config.id} className={isLastRow ? 'cf-optimize-last-row' : ''}>
                                         <td style={{ padding: '12px 16px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                <Zap size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-                                                <span className="font-mono" style={{ fontSize: '14px', fontWeight: '500' }}>{config.custom_hostname}</span>
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                    <Zap size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                                                    <span className="font-mono" style={{ fontSize: '14px', fontWeight: '500' }}>{config.custom_hostname}</span>
+                                                </div>
+                                                {config.attach_domain_name && (
+                                                    <div style={{ fontSize: '11.5px', color: 'var(--text-tertiary)', paddingLeft: '22px' }}>
+                                                        {t.cfOptimize.table.attachVia}: {config.attach_domain_name}
+                                                    </div>
+                                                )}
                                             </div>
                                         </td>
                                         <td style={{ padding: '12px 16px', fontSize: '14px' }}>
@@ -547,23 +609,129 @@ const CFOptimize = () => {
                         </select>
                     </div>
 
-                    {/* Hostname */}
+                    {/* Access mode */}
                     <div className="form-group">
-                        <label className="form-label">{t.cfOptimize.form.hostname}</label>
-                        <input
+                        <label className="form-label">{t.cfOptimize.form.accessMode}</label>
+                        <select
                             className="form-input"
-                            type="text"
-                            placeholder={t.cfOptimize.form.hostnamePlaceholder}
-                            value={formData.hostname}
-                            onChange={e => setFormData(prev => ({ ...prev, hostname: e.target.value }))}
+                            value={attachMode}
+                            onChange={e => {
+                                const mode = e.target.value;
+                                setAttachMode(mode);
+                                setFormData(prev => ({
+                                    ...prev,
+                                    hostname: '',
+                                    attach_account_id: '',
+                                    attach_domain_id: '',
+                                    attach_domain_name: '',
+                                }));
+                            }}
                             disabled={!!editConfig}
-                        />
-                        {!editConfig && (
-                            <span style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '0.25rem', display: 'block' }}>
-                                {t.cfOptimize.form.hostnameHint}
-                            </span>
-                        )}
+                        >
+                            <option value="inzone">{t.cfOptimize.form.accessModeInZone}</option>
+                            <option value="external">{t.cfOptimize.form.accessModeExternal}</option>
+                        </select>
+                        <span style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '0.25rem', display: 'block' }}>
+                            {attachMode === 'external' ? t.cfOptimize.form.accessModeExternalHint : t.cfOptimize.form.accessModeInZoneHint}
+                        </span>
                     </div>
+
+                    {attachMode === 'external' ? (
+                        <>
+                            {/* External account */}
+                            <div className="form-group">
+                                <label className="form-label">{t.cfOptimize.form.attachAccount}</label>
+                                <select
+                                    className="form-input"
+                                    value={formData.attach_account_id}
+                                    onChange={e => setFormData(prev => ({
+                                        ...prev,
+                                        attach_account_id: e.target.value,
+                                        attach_domain_id: '',
+                                        attach_domain_name: '',
+                                    }))}
+                                    disabled={!!editConfig}
+                                >
+                                    <option value="">{t.cfOptimize.form.attachAccountPlaceholder}</option>
+                                    {allAccounts.map(a => (
+                                        <option key={a.id} value={a.id}>{a.name} · {a.provider_type}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {/* External domain */}
+                            <div className="form-group">
+                                <label className="form-label">{t.cfOptimize.form.attachDomain}</label>
+                                <select
+                                    className="form-input"
+                                    value={formData.attach_domain_id}
+                                    onChange={e => {
+                                        const picked = attachDomains.find(d => String(d.id) === e.target.value);
+                                        setFormData(prev => ({
+                                            ...prev,
+                                            attach_domain_id: e.target.value,
+                                            attach_domain_name: picked ? picked.name : '',
+                                        }));
+                                    }}
+                                    disabled={!!editConfig || !formData.attach_account_id}
+                                >
+                                    <option value="">
+                                        {!formData.attach_account_id
+                                            ? t.cfOptimize.form.attachDomainPlaceholder
+                                            : attachLoading
+                                                ? t.cfOptimize.form.attachDomainLoading
+                                                : t.cfOptimize.form.attachDomainPlaceholder}
+                                    </option>
+                                    {formData.attach_domain_id
+                                        && !attachDomains.some(d => String(d.id) === String(formData.attach_domain_id)) && (
+                                            <option value={formData.attach_domain_id}>
+                                                {formData.attach_domain_name || formData.attach_domain_id}
+                                            </option>
+                                        )}
+                                    {attachDomains.map(d => (
+                                        <option key={d.id} value={d.id}>{d.name}</option>
+                                    ))}
+                                </select>
+                                <span style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '0.25rem', display: 'block' }}>
+                                    {t.cfOptimize.form.attachDomainHint}
+                                </span>
+                            </div>
+
+                            {/* Hostname prefix for the external domain */}
+                            <div className="form-group">
+                                <label className="form-label">{t.cfOptimize.form.hostname}</label>
+                                <input
+                                    className="form-input"
+                                    type="text"
+                                    placeholder={t.cfOptimize.form.hostnameExternalPlaceholder}
+                                    value={formData.hostname}
+                                    onChange={e => setFormData(prev => ({ ...prev, hostname: e.target.value }))}
+                                    disabled={!!editConfig}
+                                />
+                                <span style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '0.25rem', display: 'block' }}>
+                                    {t.cfOptimize.form.hostnameExternalHint}
+                                </span>
+                            </div>
+                        </>
+                    ) : (
+                        /* Hostname inside the SaaS zone */
+                        <div className="form-group">
+                            <label className="form-label">{t.cfOptimize.form.hostname}</label>
+                            <input
+                                className="form-input"
+                                type="text"
+                                placeholder={t.cfOptimize.form.hostnamePlaceholder}
+                                value={formData.hostname}
+                                onChange={e => setFormData(prev => ({ ...prev, hostname: e.target.value }))}
+                                disabled={!!editConfig}
+                            />
+                            {!editConfig && (
+                                <span style={{ fontSize: '12px', color: 'var(--text-tertiary)', marginTop: '0.25rem', display: 'block' }}>
+                                    {t.cfOptimize.form.hostnameHint}
+                                </span>
+                            )}
+                        </div>
+                    )}
 
                     {/* Intermediate Prefix */}
                     <div className="form-group">
@@ -652,7 +820,11 @@ const CFOptimize = () => {
                         <button
                             type="submit"
                             className="btn btn-primary"
-                            disabled={submitting || (editConfig ? !formData.origin_ip : (!formData.account_id || !formData.zone_name || !formData.hostname || !formData.origin_ip))}
+                            disabled={submitting || (editConfig
+                                ? !formData.origin_ip
+                                : (!formData.account_id || !formData.zone_name || !formData.origin_ip
+                                    || (attachMode === 'inzone' && !formData.hostname)
+                                    || (attachMode === 'external' && (!formData.attach_account_id || !formData.attach_domain_id))))}
                             style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                         >
                             {submitting ? <div className="spinner" style={{ width: '1rem', height: '1rem', borderWidth: '2px' }}></div> : <Zap size={14} />}

@@ -91,6 +91,11 @@ type backupCFOptimizeConfig struct {
 	IntermediateRecordName string `json:"intermediate_record_name,omitempty"`
 	IntermediateRecordID   string `json:"intermediate_record_id,omitempty"`
 	ValidationRecordIDs    string `json:"validation_record_ids,omitempty"`
+	// External attachment (business hostname on another provider account).
+	AttachAccountKey          string `json:"attach_account_key,omitempty"`
+	AttachDomainID            string `json:"attach_domain_id,omitempty"`
+	AttachDomainName          string `json:"attach_domain_name,omitempty"`
+	AttachValidationRecordIDs string `json:"attach_validation_record_ids,omitempty"`
 }
 
 type backupProviderZone struct {
@@ -530,7 +535,25 @@ func (s *BackupService) Import(userID int64, fileBytes []byte, password string, 
 				continue
 			}
 		}
-		imported, skipped, err := s.importCFOptimizeConfig(tx, userID, accountID, cfg, overwrite)
+		attachAccountID := int64(0)
+		if cfg.AttachAccountKey != "" {
+			if id, ok := accountKeyToID[cfg.AttachAccountKey]; ok {
+				attachAccountID = id
+			} else if foundID, err := s.findAccountByKey(userID, cfg.AttachAccountKey, tx); err == nil && foundID > 0 {
+				attachAccountID = foundID
+			}
+		}
+		if attachAccountID == 0 && cfg.AttachDomainID != "" {
+			// External config without a resolvable target account: fall back to
+			// the in-zone shape instead of leaving a dangling record reference.
+			cfg.AttachDomainID = ""
+			cfg.AttachDomainName = ""
+			cfg.AttachValidationRecordIDs = ""
+			cfg.AttachAccountKey = ""
+			cfg.CnameRecordID = ""
+		}
+
+		imported, skipped, err := s.importCFOptimizeConfig(tx, userID, accountID, attachAccountID, cfg, overwrite)
 		if err != nil {
 			return nil, err
 		}
@@ -721,7 +744,8 @@ func (s *BackupService) getDNSHEAutoRenew(userID int64) (*backupDNSHEAutoRenew, 
 func (s *BackupService) listCFOptimizeConfigs(userID int64, accountKeyMap map[int64]string) ([]backupCFOptimizeConfig, error) {
 	rows, err := database.DB.Query(
 		`SELECT account_id, zone_id, zone_name, origin_ip, COALESCE(origin_type, 'A'), COALESCE(origin_record_name, ''), COALESCE(origin_record_id, ''), COALESCE(cname_target, ''), COALESCE(cname_record_name, ''), COALESCE(cname_record_id, ''),
-		 custom_hostname, COALESCE(custom_hostname_id, ''), COALESCE(status, ''), COALESCE(ssl_status, ''), COALESCE(intermediate_record_name, ''), COALESCE(intermediate_record_id, ''), COALESCE(validation_record_ids, '')
+		 custom_hostname, COALESCE(custom_hostname_id, ''), COALESCE(status, ''), COALESCE(ssl_status, ''), COALESCE(intermediate_record_name, ''), COALESCE(intermediate_record_id, ''), COALESCE(validation_record_ids, ''),
+		 COALESCE(attach_account_id, 0), COALESCE(attach_domain_id, ''), COALESCE(attach_domain_name, ''), COALESCE(attach_validation_record_ids, '')
 		 FROM cf_optimize WHERE user_id = ? ORDER BY created_at ASC`,
 		userID,
 	)
@@ -733,13 +757,21 @@ func (s *BackupService) listCFOptimizeConfigs(userID int64, accountKeyMap map[in
 	var configs []backupCFOptimizeConfig
 	for rows.Next() {
 		var accountID int64
+		var attachAccountID int64
 		var cfg backupCFOptimizeConfig
-		if err := rows.Scan(&accountID, &cfg.ZoneID, &cfg.ZoneName, &cfg.OriginIP, &cfg.OriginType, &cfg.OriginRecordName, &cfg.OriginRecordID, &cfg.CnameTarget, &cfg.CnameRecordName, &cfg.CnameRecordID, &cfg.CustomHostname, &cfg.CustomHostnameID, &cfg.Status, &cfg.SSLStatus, &cfg.IntermediateRecordName, &cfg.IntermediateRecordID, &cfg.ValidationRecordIDs); err != nil {
+		if err := rows.Scan(&accountID, &cfg.ZoneID, &cfg.ZoneName, &cfg.OriginIP, &cfg.OriginType, &cfg.OriginRecordName, &cfg.OriginRecordID, &cfg.CnameTarget, &cfg.CnameRecordName, &cfg.CnameRecordID, &cfg.CustomHostname, &cfg.CustomHostnameID, &cfg.Status, &cfg.SSLStatus, &cfg.IntermediateRecordName, &cfg.IntermediateRecordID, &cfg.ValidationRecordIDs,
+			&attachAccountID, &cfg.AttachDomainID, &cfg.AttachDomainName, &cfg.AttachValidationRecordIDs); err != nil {
 			return nil, err
 		}
 		cfg.AccountKey = accountKeyMap[accountID]
 		if cfg.AccountKey == "" {
 			cfg.AccountKey = fmt.Sprintf("unknown::%d", accountID)
+		}
+		if attachAccountID > 0 {
+			cfg.AttachAccountKey = accountKeyMap[attachAccountID]
+			if cfg.AttachAccountKey == "" {
+				cfg.AttachAccountKey = fmt.Sprintf("unknown::%d", attachAccountID)
+			}
 		}
 		configs = append(configs, cfg)
 	}
@@ -868,7 +900,7 @@ func (s *BackupService) importDNSHEAutoRenew(tx *sql.Tx, userID int64, cfg *back
 	return true, false, nil
 }
 
-func (s *BackupService) importCFOptimizeConfig(tx *sql.Tx, userID, accountID int64, cfg backupCFOptimizeConfig, overwrite bool) (bool, bool, error) {
+func (s *BackupService) importCFOptimizeConfig(tx *sql.Tx, userID, accountID, attachAccountID int64, cfg backupCFOptimizeConfig, overwrite bool) (bool, bool, error) {
 	var id int64
 	err := tx.QueryRow("SELECT id FROM cf_optimize WHERE user_id = ? AND account_id = ? AND custom_hostname = ?", userID, accountID, cfg.CustomHostname).Scan(&id)
 	if err == nil && !overwrite {
@@ -878,17 +910,21 @@ func (s *BackupService) importCFOptimizeConfig(tx *sql.Tx, userID, accountID int
 	if err == sql.ErrNoRows {
 		_, err = tx.Exec(
 			`INSERT INTO cf_optimize (user_id, account_id, zone_id, zone_name, origin_ip, origin_type, origin_record_name, origin_record_id, cname_target, cname_record_name, cname_record_id,
-			 custom_hostname, custom_hostname_id, status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 custom_hostname, custom_hostname_id, status, ssl_status, intermediate_record_name, intermediate_record_id, validation_record_ids,
+			 attach_account_id, attach_domain_id, attach_domain_name, attach_validation_record_ids, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			userID, accountID, cfg.ZoneID, cfg.ZoneName, cfg.OriginIP, defaultString(strings.ToUpper(strings.TrimSpace(cfg.OriginType)), "A"), cfg.OriginRecordName, cfg.OriginRecordID, cfg.CnameTarget, cfg.CnameRecordName, cfg.CnameRecordID,
-			cfg.CustomHostname, cfg.CustomHostnameID, defaultString(cfg.Status, "pending"), defaultString(cfg.SSLStatus, "pending"), cfg.IntermediateRecordName, cfg.IntermediateRecordID, cfg.ValidationRecordIDs, now, now,
+			cfg.CustomHostname, cfg.CustomHostnameID, defaultString(cfg.Status, "pending"), defaultString(cfg.SSLStatus, "pending"), cfg.IntermediateRecordName, cfg.IntermediateRecordID, cfg.ValidationRecordIDs,
+			attachAccountID, cfg.AttachDomainID, cfg.AttachDomainName, cfg.AttachValidationRecordIDs, now, now,
 		)
 	} else if err == nil {
 		_, err = tx.Exec(
 			`UPDATE cf_optimize SET zone_id=?, zone_name=?, origin_ip=?, origin_type=?, origin_record_name=?, origin_record_id=?, cname_target=?, cname_record_name=?, cname_record_id=?,
-			 custom_hostname_id=?, status=?, ssl_status=?, intermediate_record_name=?, intermediate_record_id=?, validation_record_ids=?, updated_at=? WHERE id=?`,
+			 custom_hostname_id=?, status=?, ssl_status=?, intermediate_record_name=?, intermediate_record_id=?, validation_record_ids=?,
+			 attach_account_id=?, attach_domain_id=?, attach_domain_name=?, attach_validation_record_ids=?, updated_at=? WHERE id=?`,
 			cfg.ZoneID, cfg.ZoneName, cfg.OriginIP, defaultString(strings.ToUpper(strings.TrimSpace(cfg.OriginType)), "A"), cfg.OriginRecordName, cfg.OriginRecordID, cfg.CnameTarget, cfg.CnameRecordName, cfg.CnameRecordID,
-			cfg.CustomHostnameID, defaultString(cfg.Status, "pending"), defaultString(cfg.SSLStatus, "pending"), cfg.IntermediateRecordName, cfg.IntermediateRecordID, cfg.ValidationRecordIDs, now, id,
+			cfg.CustomHostnameID, defaultString(cfg.Status, "pending"), defaultString(cfg.SSLStatus, "pending"), cfg.IntermediateRecordName, cfg.IntermediateRecordID, cfg.ValidationRecordIDs,
+			attachAccountID, cfg.AttachDomainID, cfg.AttachDomainName, cfg.AttachValidationRecordIDs, now, id,
 		)
 	}
 	if err != nil {
