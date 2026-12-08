@@ -50,9 +50,13 @@
   - backend 暴露 `8080`。
   - frontend 暴露 `80`。
   - 数据卷 `dns-data` 挂载到 `/data`。
+  - Docker Hub 稳定标签提供 `linux/amd64` 与 `linux/arm64` manifest，Compose 不固定 `platform`，Docker 会自动选择当前主机架构。
 - `backend/docker-compose.yaml`
   - 仅后端部署配置，适合 Dokploy 等场景。
   - 支持 `DB_TYPE=libsql`、`DB_URL`、`DB_AUTH_TOKEN`。
+- `.github/workflows/docker-publish.yml` 与 `build-and-push.*`
+  - 使用 Docker Buildx 发布 `linux/amd64,linux/arm64` 多架构镜像。
+  - 后端 Dockerfile 使用 BuildKit 的 `TARGETOS` / `TARGETARCH` 交叉编译纯 Go 二进制。
 
 ### 前端代理与生产 Nginx
 

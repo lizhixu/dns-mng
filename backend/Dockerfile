@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.6
 
 # Build stage
-FROM golang:1.24-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 
 WORKDIR /app
 
@@ -20,9 +20,11 @@ COPY . .
 # - CGO_ENABLED=0: pure Go, no C toolchain needed (the project uses modernc.org/sqlite).
 # - go build cache + --mount=type=cache reuse modules and build cache across builds.
 # - -trimpath -ldflags="-s -w": strip paths and debug info, smaller binary.
+ARG TARGETOS
+ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o dns-mng .
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o dns-mng .
 
 # Runtime stage
 FROM alpine:latest

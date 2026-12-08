@@ -2,6 +2,8 @@
 
 ## 快速开始
 
+Docker Hub 发布的后端和前端镜像支持 `linux/amd64` 与 `linux/arm64`。在 ARM64 主机上直接执行 `docker-compose pull` 时，Docker 会自动选择 ARM64 镜像。
+
 ### 1. 准备环境
 
 确保已安装：

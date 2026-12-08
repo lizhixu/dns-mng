@@ -18,7 +18,7 @@ A modern, multi-provider DNS record management system with a clean web UI. Manag
 - 🎨 **Modern UI** — clean interface with light / dark / system theme
 - 🌍 **i18n** — Chinese and English
 - 📱 **Responsive** — works on all screen sizes
-- 🐳 **Docker** — one-command deployment
+- 🐳 **Docker** — one-command deployment with amd64 and ARM64 images
 
 ## Tech Stack
 

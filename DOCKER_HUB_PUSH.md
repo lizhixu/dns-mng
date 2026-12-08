@@ -32,32 +32,34 @@ docker login
 # 输入密码: [your-password]
 ```
 
-### 2. 构建镜像
+### 2. 构建并推送多架构镜像
 
-构建后端镜像：
+使用 Docker Buildx 为 amd64 和 ARM64 构建并推送 manifest list。Docker 会根据运行主机自动拉取对应架构的镜像。
+
+后端镜像：
 ```bash
-docker build -t jacyli/dns-mng:backend ./backend
-docker tag jacyli/dns-mng:backend jacyli/dns-mng:backend-v1.0.0
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  --push \
+  -t jacyli/dns-mng:backend \
+  -t jacyli/dns-mng:backend-v1.0.0 \
+  ./backend
 ```
 
-构建前端镜像：
+前端镜像：
 ```bash
-docker build -t jacyli/dns-mng:frontend ./frontend
-docker tag jacyli/dns-mng:frontend jacyli/dns-mng:frontend-v1.0.0
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  --push \
+  -t jacyli/dns-mng:frontend \
+  -t jacyli/dns-mng:frontend-v1.0.0 \
+  ./frontend
 ```
 
-### 3. 推送镜像
-
-推送后端镜像：
+检查标签包含的架构：
 ```bash
-docker push jacyli/dns-mng:backend
-docker push jacyli/dns-mng:backend-v1.0.0
-```
-
-推送前端镜像：
-```bash
-docker push jacyli/dns-mng:frontend
-docker push jacyli/dns-mng:frontend-v1.0.0
+docker buildx imagetools inspect jacyli/dns-mng:backend
+docker buildx imagetools inspect jacyli/dns-mng:frontend
 ```
 
 ## 使用 Docker Hub 镜像

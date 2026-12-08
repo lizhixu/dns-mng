@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# DNS Manager - Build and Push to Docker Hub
+# DNS Manager - Build and Push multi-architecture images to Docker Hub
 # Usage: ./build-and-push.sh [version]
 
 set -e
@@ -8,65 +8,50 @@ set -e
 VERSION=${1:-latest}
 DOCKER_USERNAME="jacyli"
 IMAGE_NAME="dns-mng"
+PLATFORMS="linux/amd64,linux/arm64"
+BUILDER_NAME="dns-mng-multiarch"
 
-echo "🔨 Building DNS Manager Docker images..."
-echo "📦 Version: $VERSION"
+BACKEND_IMAGE="${DOCKER_USERNAME}/${IMAGE_NAME}:backend"
+BACKEND_VERSION_IMAGE="${DOCKER_USERNAME}/${IMAGE_NAME}:backend-${VERSION}"
+FRONTEND_IMAGE="${DOCKER_USERNAME}/${IMAGE_NAME}:frontend"
+FRONTEND_VERSION_IMAGE="${DOCKER_USERNAME}/${IMAGE_NAME}:frontend-${VERSION}"
+
+echo "Building multi-architecture DNS Manager images..."
+echo "Version: ${VERSION}"
+echo "Platforms: ${PLATFORMS}"
 echo ""
 
-# Remove old images before building
-echo "🗑️ Removing old images..."
-docker rmi ${DOCKER_USERNAME}/${IMAGE_NAME}:backend-${VERSION} 2>/dev/null || true
-docker rmi ${DOCKER_USERNAME}/${IMAGE_NAME}:backend 2>/dev/null || true
-docker rmi ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend-${VERSION} 2>/dev/null || true
-docker rmi ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend 2>/dev/null || true
-docker image prune -f --filter "dangling=true" 2>/dev/null || true
-echo ""
-
-# Build backend image
-echo "🔨 Building backend image..."
-docker build -t ${DOCKER_USERNAME}/${IMAGE_NAME}:backend-${VERSION} ./backend
-docker tag ${DOCKER_USERNAME}/${IMAGE_NAME}:backend-${VERSION} ${DOCKER_USERNAME}/${IMAGE_NAME}:backend
-
-# Build frontend image
-echo "🔨 Building frontend image..."
-docker build -t ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend-${VERSION} ./frontend
-docker tag ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend-${VERSION} ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend
-
-# Remove dangling images after build
-echo ""
-echo "🗑️ Cleaning up dangling images..."
-docker image prune -f --filter "dangling=true" 2>/dev/null || true
-
-echo ""
-echo "✅ Build completed!"
-echo ""
-echo "📤 Pushing images to Docker Hub..."
-echo ""
-
-# Login to Docker Hub (if not already logged in)
-echo "🔐 Please login to Docker Hub if prompted..."
+echo "Logging in to Docker Hub..."
 docker login
 
-# Push backend images
-echo "📤 Pushing backend image..."
-docker push ${DOCKER_USERNAME}/${IMAGE_NAME}:backend-${VERSION}
-docker push ${DOCKER_USERNAME}/${IMAGE_NAME}:backend
+echo "Preparing multi-architecture Buildx builder..."
+docker buildx inspect "${BUILDER_NAME}" >/dev/null 2>&1 || docker buildx create --name "${BUILDER_NAME}" --driver docker-container --use
+docker buildx use "${BUILDER_NAME}"
+docker buildx inspect --bootstrap
 
-# Push frontend images
-echo "📤 Pushing frontend image..."
-docker push ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend-${VERSION}
-docker push ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend
+echo "Building and pushing backend image..."
+docker buildx build \
+  --platform "${PLATFORMS}" \
+  --push \
+  -t "${BACKEND_VERSION_IMAGE}" \
+  -t "${BACKEND_IMAGE}" \
+  ./backend
+
+echo "Building and pushing frontend image..."
+docker buildx build \
+  --platform "${PLATFORMS}" \
+  --push \
+  -t "${FRONTEND_VERSION_IMAGE}" \
+  -t "${FRONTEND_IMAGE}" \
+  ./frontend
 
 echo ""
-echo "✅ All images pushed successfully!"
+echo "All multi-architecture images pushed successfully."
+echo "Backend:  ${BACKEND_VERSION_IMAGE}"
+echo "Backend:  ${BACKEND_IMAGE}"
+echo "Frontend: ${FRONTEND_VERSION_IMAGE}"
+echo "Frontend: ${FRONTEND_IMAGE}"
 echo ""
-echo "📋 Images:"
-echo "   Backend:  ${DOCKER_USERNAME}/${IMAGE_NAME}:backend-${VERSION}"
-echo "   Backend:  ${DOCKER_USERNAME}/${IMAGE_NAME}:backend (latest)"
-echo "   Frontend: ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend-${VERSION}"
-echo "   Frontend: ${DOCKER_USERNAME}/${IMAGE_NAME}:frontend (latest)"
-echo ""
-echo "🚀 To use these images:"
-echo "   docker-compose pull"
-echo "   docker-compose up -d"
-echo ""
+echo "To use the images:"
+echo "  docker-compose pull"
+echo "  docker-compose up -d"
